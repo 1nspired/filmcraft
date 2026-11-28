@@ -179,7 +179,7 @@ fn native_autosave_and_crash_recovery_preserve_the_archive_and_pending_pointer()
     s.execute("file.saveAs", json!({"path":dir.join("held.fcproj")})).unwrap();
     hold(&mut s);
     s.sync_persistence();
-    s.persistence.as_ref().unwrap().flush();
+    s.persistence.as_ref().unwrap().flush().unwrap();
     let project = s.project.clone();
     let history = s.sequence_history.clone();
     let autosave = s.execute("file.autoSaveNow", json!({})).unwrap();

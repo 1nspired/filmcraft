@@ -64,7 +64,10 @@ fn retain(history: &mut SequenceHistory, snapshot: Arc<Project>, a: &Address) ->
 }
 pub(crate) fn preflight(project: &Project, history: &SequenceHistory) -> Result<()> {
     history.validate_project(project).map_err(|e| bad(CMD, e))?;
-    if !history.is_empty() && filmcraft_format::encode_with_history(project, None, Some(history), false).len() > HISTORY_FILE_LIMIT - 131072 {
+    if !history.is_empty()
+        && filmcraft_format::try_encode_with_history(project, None, Some(history), false).map_err(|e| bad(CMD, e.to_string()))?.len()
+            > HISTORY_FILE_LIMIT - 131072
+    {
         return Err(bad(CMD, "native history exceeds bounded project capacity; no edit published"));
     }
     Ok(())

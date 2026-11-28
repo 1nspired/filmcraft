@@ -2,7 +2,7 @@
 //! No mock project model, ffmpeg renderer or independent timeline writer.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #[path = "../control_server.rs"]
-mod control_server;
+pub mod control_server;
 use filmcraft_engine::Session;
 use serde_json::json;
 use std::io::Write;

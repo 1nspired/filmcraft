@@ -1,0 +1,191 @@
+//! Generated synthetic project/legacy JSON fixtures; original work under MIT OR Apache-2.0.
+//! These exercise our extension adapter, not the shared crate's serde defaults.
+use super::*;
+use filmcraft_project::mixer::{LANE_VOLUME_OFFSET, MonoSourceLaw, OffsetCurveIntent, StereoBalanceLaw};
+use filmcraft_project::{ClipIdentity, HandoffSpan, ItemKind, Keyframe, Label, Param, ParamValue, ProgramExtentPolicy, SequenceVersion, TrackKind};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
+use std::{collections::BTreeMap, sync::Arc};
+fn fixture() -> (Project, SequenceHistory) {
+    let mut p = Project::new("synthetic extension migration");
+    let rate = FrameRate::FPS_24;
+    let source = p.add_item("own generated blank", Label::Iris, ItemKind::AdjustmentLayer { width: 96, height: 64, rate, duration: rate.tick_of(96) }, None);
+    let q = p.new_sequence("native fixture", Default::default(), 1, 1, None);
+    let mut c = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    for effect in &mut c.effects {
+        for param in effect.params.values_mut() {
+            if let ParamValue::Vec2(v) = &mut param.value {
+                if !v.x.is_finite() {
+                    v.x = 48.0;
+                }
+                if !v.y.is_finite() {
+                    v.y = 32.0;
+                }
+            }
+        }
+    }
+    let mut a = Keyframe::new(Tick::ZERO, ParamValue::Float(100.0));
+    a.interp = filmcraft_project::Interpolation::Cubic;
+    a.out_handle = Some([0.3, 6.0]);
+    let mut b = Keyframe::new(rate.tick_of(24), ParamValue::Float(120.0));
+    b.in_handle = Some([-0.3, -6.0]);
+    c.effects.iter_mut().find(|e| e.effect == "motion").unwrap().params.get_mut("scale").unwrap().keyframes = vec![a, b];
+    c.set_source_out(rate.tick_of(48) + Tick(1));
+    c.identity = Some(Box::new(ClipIdentity {
+        id: "c_synthetic".into(),
+        parent: Some("c_parent".into()),
+        annotations: BTreeMap::from([("poema.gainCurve.by.v1".into(), "fixture".into())]),
+        protection: Some("human".into()),
+        handoff_spans: vec![HandoffSpan { carrier: "poema:sel_synthetic poema:bite_synthetic".into(), source_in: Tick::ZERO, source_out: rate.tick_of(48) }],
+    }));
+    let seq = p.sequence_mut(q).unwrap();
+    seq.program_extent = Some(ProgramExtentPolicy::Poema);
+    seq.video_tracks[0].items.push(c);
+    let mixer = &mut seq.audio_tracks[0].mixer;
+    // The enum names are read from the same published model; choose the nondefault
+    // laws by their actual variants below, and keep every value exact on reopen.
+    mixer.stereo_balance = StereoBalanceLaw::Linear;
+    mixer.mono_source = MonoSourceLaw::EqualPower;
+    mixer.lanes.insert(
+        LANE_VOLUME_OFFSET.into(),
+        Param {
+            value: ParamValue::Float(-3.0),
+            keyframes: vec![Keyframe::new(Tick::ZERO, ParamValue::Float(-12.0)), Keyframe::new(rate.tick_of(48), ParamValue::Float(-3.0))],
+        },
+    );
+    mixer.offset_intents.insert(LANE_VOLUME_OFFSET.into(), OffsetCurveIntent { by: "fixture".into(), basis: "a".repeat(64) });
+    p.item_mut(q).unwrap().metadata.insert("poema.editorial.v1".into(), "{\"schema\":1}".into());
+    let mut history = SequenceHistory::default();
+    history
+        .insert(SequenceVersion {
+            project_id: "p_fixture".into(),
+            sequence_id: "q_fixture".into(),
+            native_sequence: q,
+            version: 1,
+            snapshot: Arc::new(p.clone()),
+            signature: "a".repeat(64),
+        })
+        .unwrap();
+    (p, history)
+}
+#[test]
+fn required_extension_preserves_essential_state_and_unmodified_upstream_refuses_before_loading() {
+    let (p, history) = fixture();
+    for pretty in [false, true] {
+        let bytes = encode_with_history(&p, None, Some(&history), pretty);
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+        assert!(wire.get("history").is_none());
+        assert!(wire["poema_extension"]["state"].as_array().unwrap().len() > 4);
+        let refusal = match craft_fcproj_format::decode::<Value>(&bytes) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("unchanged upstream must refuse required Poema state"),
+        };
+        assert!(refusal.contains("requires Poema extension support"), "{refusal}");
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, p);
+        assert_eq!(loaded.history, history);
+        assert!(!loaded.migrated());
+        assert_eq!(encode_with_history(&loaded.project, None, Some(&loaded.history), pretty), bytes);
+    }
+    // Ordinary upstream files remain ordinary and readable by its unchanged crate.
+    let plain = Project::new("ordinary upstream");
+    let bytes = encode(&plain, false);
+    let upstream = craft_fcproj_format::decode::<Value>(&bytes).unwrap();
+    assert_eq!(upstream.0.project, serde_json::to_value(&plain).unwrap());
+    assert_eq!(decode(&bytes).unwrap().project, plain);
+}
+#[test]
+fn each_historical_fork_number_reads_without_reinterpreting_or_dropping_its_state() {
+    let (p, history) = fixture();
+    for version in 16..=22 {
+        // Independently assemble the historical envelope. Later features are
+        // absent in versions whose writer did not have them; current defaults
+        // must restore that absence without changing earlier state.
+        let mut expected = p.clone();
+        for item in expected.items.values_mut() {
+            if let ItemKind::Sequence(q) = &mut item.kind {
+                let q = Arc::make_mut(q);
+                if version < 20 {
+                    q.program_extent = None;
+                }
+                for track in q.all_tracks_mut() {
+                    if version < 18 {
+                        track.mixer.stereo_balance = Default::default();
+                        track.mixer.mono_source = Default::default();
+                    }
+                    if version < 21 {
+                        track.mixer.offset_intents.clear();
+                        track.mixer.lanes.remove(LANE_VOLUME_OFFSET);
+                    }
+                    if version < 19 {
+                        for clip in &mut track.items {
+                            for effect in &mut clip.effects {
+                                for param in effect.params.values_mut() {
+                                    param.keyframes.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let expected_history = if version >= 22 { history.clone() } else { SequenceHistory::default() };
+        let mut old = serde_json::json!({"format":"filmcraft.project","schema_version":version,"generator":"FilmCraft 0.9.0","project":&expected});
+        if version >= 22 {
+            old["history"] = serde_json::to_value(&expected_history).unwrap();
+        }
+        for item in old["project"]["items"].as_object_mut().unwrap().values_mut() {
+            if let Some(q) = item["kind"].get_mut("Sequence") {
+                for kind in ["video_tracks", "audio_tracks"] {
+                    for track in q[kind].as_array_mut().unwrap() {
+                        for clip in track["items"].as_array_mut().unwrap() {
+                            clip.as_object_mut().unwrap().remove("maintain_pitch");
+                        }
+                    }
+                }
+            }
+        }
+        let bytes = serde_json::to_vec(&old).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert!(loaded.migrated());
+        assert_eq!(loaded.schema_version, version);
+        assert_eq!(loaded.project, expected);
+        assert_eq!(loaded.history, expected_history);
+        let again = decode(&encode_with_history(&loaded.project, None, Some(&loaded.history), false)).unwrap();
+        assert_eq!(again.project, expected);
+        assert_eq!(again.history, expected_history);
+    }
+    // Empty old v22 is ambiguous with a future upstream number: only an explicit
+    // one-time legacy import may open it, never the normal future-file reader.
+    let p = Project::new("ambiguous empty historical fixture");
+    let wire = serde_json::json!({"format":"filmcraft.project","schema_version":22,"project":p});
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    assert!(matches!(decode(&bytes), Err(FormatError::TooNew { .. })));
+    assert_eq!(decode_legacy_poema(&bytes).unwrap().project, p);
+}
+#[test]
+fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream() {
+    let (p, h) = fixture();
+    let original: Value = serde_json::from_slice(&encode_with_history(&p, None, Some(&h), false)).unwrap();
+    for mutation in 0..7 {
+        let mut wire = original.clone();
+        match mutation {
+            0 => {
+                wire.as_object_mut().unwrap().remove("poema_extension");
+            }
+            1 => wire["poema_extension"]["version"] = serde_json::json!(2),
+            2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
+            3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
+            4 => {
+                let duplicate = wire["poema_extension"]["state"][0].clone();
+                wire["poema_extension"]["state"].as_array_mut().unwrap().push(duplicate);
+            }
+            5 => wire["format"] = serde_json::json!("filmcraft.project"),
+            _ => wire["poema_extension"]["unknown_essential"] = serde_json::json!(true),
+        }
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        let r = std::panic::catch_unwind(|| decode(&bytes));
+        assert!(r.is_ok());
+        assert!(r.unwrap().is_err(), "mutation {mutation}");
+    }
+}

@@ -1,0 +1,237 @@
+//! Fork-only essential state is not an upstream schema migration. The mandatory
+//! format discriminator makes an unchanged upstream reader refuse clearly,
+//! before serde could ignore any audible or ownership state.
+use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
+use serde::{Deserialize, Serialize};
+pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
+const VERSION: u32 = 1;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_DEPTH: usize = 96;
+const MANAGED_BYTES: usize = 4 * 1024 * 1024;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    path: Vec<String>,
+    value: Value,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extension {
+    version: u32,
+    state: Vec<Entry>,
+    #[serde(default)]
+    history: SequenceHistory,
+}
+fn error(s: impl Into<String>) -> FormatError {
+    FormatError::Corrupt(s.into())
+}
+fn field(key: &str, parent: &str, value: &Value) -> bool {
+    matches!(key, "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle")
+        || key == "identity" && value.get("id").is_some_and(Value::is_string)
+        || parent == "metadata" && key.starts_with("poema.")
+        || parent == "lanes" && matches!(key, "volume.offset" | "pan.offset")
+        || key == "interp" && value == "Cubic"
+        || key == "effect" && value == "clip_audio_fades"
+}
+fn extract(node: &mut Value, path: &mut Vec<String>, entries: &mut Vec<Entry>, depth: usize) -> Result<(), FormatError> {
+    if depth > MAX_DEPTH || entries.len() > MAX_ENTRIES {
+        return Err(error("Poema extension exceeds structural bounds"));
+    }
+    let parent = path.last().cloned().unwrap_or_default();
+    match node {
+        Value::Object(obj) => {
+            let keys: Vec<_> = obj.keys().cloned().collect();
+            for key in keys {
+                path.push(key.clone());
+                if obj.get(&key).is_some_and(|v| field(&key, &parent, v)) {
+                    let value = obj.remove(&key).ok_or_else(|| error("extension field disappeared"))?;
+                    // Keep a neutral enum/effect placeholder in the upstream core;
+                    // its exact value exists only in the mandatory extension.
+                    if key == "interp" {
+                        obj.insert(key.clone(), Value::String("Linear".into()));
+                    }
+                    if key == "effect" {
+                        obj.insert(key.clone(), Value::String("poema.extension.required".into()));
+                    }
+                    if entries.len() >= MAX_ENTRIES {
+                        return Err(error("too many Poema extension entries"));
+                    }
+                    entries.push(Entry { path: path.clone(), value });
+                } else if let Some(child) = obj.get_mut(&key) {
+                    extract(child, path, entries, depth + 1)?;
+                }
+                path.pop();
+            }
+        }
+        Value::Array(a) => {
+            for (i, child) in a.iter_mut().enumerate() {
+                path.push(i.to_string());
+                extract(child, path, entries, depth + 1)?;
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
+    if entries.len() > MAX_ENTRIES {
+        return Err(error("too many Poema extension entries"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in entries {
+        let Some(key) = entry.path.last() else { return Err(error("empty extension path")) };
+        let parent = entry.path.iter().rev().nth(1).map(String::as_str).unwrap_or("");
+        if entry.path.len() > MAX_DEPTH
+            || entry.path.first().is_none_or(|p| p != "items")
+            || !field(key, parent, &entry.value)
+            || !seen.insert(entry.path.clone())
+        {
+            return Err(error("invalid or duplicate Poema extension address"));
+        }
+        let mut node = &mut *core;
+        for segment in entry.path.iter().take(entry.path.len() - 1) {
+            node = match node {
+                Value::Object(o) => o.get_mut(segment),
+                Value::Array(a) => segment.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
+                _ => None,
+            }
+            .ok_or_else(|| error("Poema extension target missing"))?;
+        }
+        let obj = node.as_object_mut().ok_or_else(|| error("Poema extension target is not an object"))?;
+        if obj.contains_key(key) && !matches!(key.as_str(), "interp" | "effect") {
+            return Err(error("Poema extension duplicates upstream state"));
+        }
+        obj.insert(key.clone(), entry.value.clone());
+    }
+    Ok(())
+}
+pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Option<&SequenceHistory>, pretty: bool) -> Result<Vec<u8>, FormatError> {
+    history.cloned().unwrap_or_default().validate_project(project).map_err(error)?;
+    let bytes = craft_fcproj_format::encode(project, view, generator(), false);
+    let mut envelope = serde_json::from_slice::<Value>(&bytes).map_err(|e| error(format!("shared project encoding failed: {e}")))?;
+    let mut state = Vec::new();
+    let core = envelope.get_mut("project").ok_or_else(|| error("encoded project missing"))?;
+    if let Some(items) = core.get_mut("items") {
+        extract(items, &mut vec!["items".into()], &mut state, 0)?;
+    }
+    let history = history.cloned().unwrap_or_default();
+    if !state.is_empty() || !history.is_empty() {
+        let extension = Extension { version: VERSION, state, history };
+        let extension = serde_json::to_value(extension).map_err(|e| error(e.to_string()))?;
+        envelope["format"] = Value::String(TAG.into());
+        envelope["poema_extension"] = extension;
+    }
+    let bytes = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) }.map_err(|e| error(e.to_string()))?;
+    if envelope.get("poema_extension").is_some() && bytes.len() > MANAGED_BYTES {
+        return Err(error("managed Poema file exceeds 4 MiB"));
+    }
+    Ok(bytes)
+}
+fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, FormatError> {
+    let mut history = SequenceHistory::default();
+    let mut required_state = Vec::new();
+    if let Some(raw) = envelope.as_object_mut().and_then(|o| o.remove("poema_extension")) {
+        let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
+        if extension.version != VERSION {
+            return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
+        }
+        restore(envelope.get_mut("project").ok_or_else(|| error("project missing"))?, &extension.state)?;
+        required_state = extension.state;
+        history = extension.history;
+    } else if old {
+        if let Some(raw) = envelope.as_object_mut().and_then(|o| o.remove("history")) {
+            history = serde_json::from_value(raw).map_err(|e| error(format!("corrupt legacy Poema history: {e}")))?;
+        }
+    } else {
+        return Err(error("mandatory Poema extension missing"));
+    }
+    envelope["format"] = Value::String(FORMAT_ID.into());
+    // Legacy fork migrations 15→22 only added optional/defaulted fields; apply
+    // upstream's real migrations from the last shared schema, never reuse its
+    // later numbers for Poema meanings.
+    if old {
+        envelope["schema_version"] = Value::from(15);
+        envelope = craft_fcproj_format::migrate_with(MIGRATIONS, envelope, 15)?;
+    }
+    let env: craft_fcproj_format::EnvelopeIn<Project> = serde_json::from_value(envelope).map_err(|e| error(e.to_string()))?;
+    let retained = serde_json::to_value(&env.project).map_err(|e| error(e.to_string()))?;
+    for entry in required_state {
+        let mut node = &retained;
+        for segment in &entry.path {
+            node = match node {
+                Value::Object(o) => o.get(segment),
+                Value::Array(a) => segment.parse::<usize>().ok().and_then(|i| a.get(i)),
+                _ => None,
+            }
+            .ok_or_else(|| error("Poema extension state was not retained"))?;
+        }
+        if node != &entry.value {
+            return Err(error("Poema extension state changed during decoding"));
+        }
+    }
+    let mut loaded = super::loaded(env, found);
+    loaded.history = history;
+    loaded.poema_migrated = old;
+    Ok(loaded)
+}
+fn legacy_marker(envelope: &Value) -> bool {
+    if envelope.get("history").is_some() {
+        return true;
+    }
+    fn walk(v: &Value, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        match v {
+            Value::Object(o) => o.iter().any(|(k, v)| {
+                matches!(k.as_str(), "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents")
+                    || k == "identity" && v.get("id").is_some_and(Value::is_string)
+                    || k == "interp" && v == "Cubic"
+                    || k == "effect" && v == "clip_audio_fades"
+                    || k.starts_with("poema.")
+                    || walk(v, depth + 1)
+            }),
+            Value::Array(a) => a.iter().any(|v| walk(v, depth + 1)),
+            _ => false,
+        }
+    }
+    walk(&envelope["project"], 0)
+}
+pub(super) fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
+    let envelope: Value = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+    let tag = envelope["format"].as_str();
+    let found = envelope["schema_version"].as_u64();
+    if tag == Some(TAG) {
+        if envelope.get("history").is_some() {
+            return Err(error("history must live in the mandatory Poema extension"));
+        }
+        if bytes.len() > MANAGED_BYTES {
+            return Err(error("managed Poema file exceeds 4 MiB"));
+        }
+        let found = craft_fcproj_format::detect_version(&serde_json::json!({"format":FORMAT_ID,"schema_version":found}))?;
+        craft_fcproj_format::check_supported(found)?;
+        return from_value(envelope, found, false);
+    }
+    if tag == Some(FORMAT_ID) && found.is_some_and(|v| (16..=22).contains(&v)) && legacy_marker(&envelope) {
+        return legacy(bytes);
+    }
+    if envelope.get("poema_extension").is_some() {
+        return Err(error("Poema extension requires its mandatory format tag"));
+    }
+    let (env, found) = craft_fcproj_format::decode::<Project>(bytes)?;
+    Ok(super::loaded(env, found))
+}
+pub(super) fn legacy(bytes: &[u8]) -> Result<Loaded, FormatError> {
+    if bytes.len() > MANAGED_BYTES {
+        return Err(error("legacy Poema file exceeds 4 MiB"));
+    }
+    let envelope: Value = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+    if envelope["format"] != FORMAT_ID {
+        return Err(error("one-time Poema reader requires a legacy FilmCraft envelope"));
+    }
+    let found =
+        envelope["schema_version"].as_u64().filter(|n| (16..=22).contains(n)).ok_or_else(|| error("one-time Poema reader requires fork schema v16..v22"))?
+            as u32;
+    from_value(envelope, found, true)
+}
