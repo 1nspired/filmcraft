@@ -232,3 +232,21 @@ fn native_current_copy_never_inherits_its_sources_held_pointer() {
     assert_eq!(s.project.item(source).unwrap().metadata, before.metadata);
     assert_eq!(s.state.active_sequence, Some(source));
 }
+
+#[test]
+fn ordinary_native_labels_keep_their_existing_undo_behavior_before_proposal_use() {
+    let mut s = session();
+    let sequence = s.state.active_sequence.unwrap();
+    for _ in 0..2 {
+        let (read, preview) = prepare(&mut s);
+        let applied = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        assert!(s.sequence_history.versions.is_empty());
+        assert_eq!(s.execute("poema.versionInfo", json!({"sequence":sequence.0})).unwrap()["currentVersion"], 2);
+        let read = s.execute("agent.document", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":applied["commit"]})).unwrap();
+        assert_eq!(s.execute("poema.versionInfo", json!({"sequence":sequence.0})).unwrap()["nextVersion"], 2);
+    }
+    assert_eq!(hold(&mut s)["version"], 2);
+    decision(&mut s, "agent.discardHeld");
+    assert_eq!(hold(&mut s)["version"], 3);
+}

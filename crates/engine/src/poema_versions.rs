@@ -78,10 +78,16 @@ pub(crate) fn captured(s: &Session, next: &Arc<Project>) -> Result<Arc<SequenceH
         if prior.as_ref().is_some_and(|p| p.project == a.project && p.alias == a.alias && p.version == a.version) {
             continue;
         }
+        let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
+        // Existing ordinary native version labels remain unchanged until a
+        // proposal establishes immutable versions for this namespace. New cuts
+        // in a proposal-bearing project join that same native archive.
+        if !history.versions.contains_key(&key) && (prior.is_some() || s.sequence_history.versions.is_empty()) {
+            continue;
+        }
         if let Some(prior) = prior.filter(|p| p.project == a.project && p.alias == a.alias) {
             retain(&mut history, s.project.clone(), &prior)?;
         }
-        let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
         if history.high_water(&key, 0) >= a.version && a.version != 0 {
             return Err(bad(CMD, "editorial version is already reserved; read native nextVersion"));
         }
