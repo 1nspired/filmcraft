@@ -17,6 +17,8 @@
 //!   `Auto-Save` folder next to the project, oldest pruned beyond the version limit).
 //!
 //! Schema history:
+//! - **v22**: essential, immutable native sequence history beside the live project.
+//!   It is not optional UI state; corrupt history refuses the whole load.
 //! - **v21**: additive track gain/pan offset lanes and checked provenance. Older readers
 //!   must reject instead of ignoring their audible automation.
 //! - **v1** (M0–M11): the bare serialized `Project` object with a `"version": 1` field.
@@ -56,7 +58,7 @@
 pub mod atomic;
 pub mod autosave;
 
-use filmcraft_project::{Project, ProjectView};
+use filmcraft_project::{Project, ProjectView, SequenceHistory};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -72,7 +74,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14, v14_to_v15,
-    v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21,
+    v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -101,6 +103,8 @@ pub enum FormatError {
 #[derive(Debug)]
 pub struct Loaded {
     pub project: Project,
+    /// Essential append-only versions, independent of optional restored editor tabs.
+    pub history: SequenceHistory,
     /// Schema version found in the file (before migration).
     pub schema_version: u32,
     /// The `generator` string of the writer, if recorded.
@@ -130,6 +134,8 @@ struct EnvelopeOut<'a> {
     project: &'a Project,
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<&'a ProjectView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history: Option<&'a SequenceHistory>,
 }
 
 #[derive(Deserialize)]
@@ -141,12 +147,14 @@ struct EnvelopeIn {
     /// it never stops a project from opening.
     #[serde(default)]
     view: Option<Value>,
+    #[serde(default)]
+    history: SequenceHistory,
 }
 
 impl EnvelopeIn {
     fn loaded(self, schema_version: u32) -> Loaded {
         let view = self.view.and_then(|v| serde_json::from_value(v).ok());
-        Loaded { project: self.project, schema_version, generator: self.generator, view }
+        Loaded { project: self.project, history: self.history, schema_version, generator: self.generator, view }
     }
 }
 
@@ -164,6 +172,8 @@ struct Probe {
     items: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     root: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    history: Option<serde::de::IgnoredAny>,
 }
 
 /// Serialize a project in the current schema. `pretty` = indented (human-diffable; used for the
@@ -176,7 +186,13 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    let env = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), project, view };
+    encode_with_history(project, view, None, pretty)
+}
+
+/// Essential history is serialized with the project, never in the disposable view.
+pub fn encode_with_history(project: &Project, view: Option<&ProjectView>, history: Option<&SequenceHistory>, pretty: bool) -> Vec<u8> {
+    let history = history.filter(|history| !history.is_empty());
+    let env = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), project, view, history };
     let r = if pretty { serde_json::to_vec_pretty(&env) } else { serde_json::to_vec(&env) };
     // Serializing plain data (string keys, finite numbers or null) cannot fail.
     r.unwrap_or_default()
@@ -213,6 +229,9 @@ fn probe_version(p: &Probe) -> Result<u32, FormatError> {
 pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     let probe: Probe = serde_json::from_slice(bytes)
         .map_err(|e| if e.is_syntax() || e.is_eof() { FormatError::Corrupt(e.to_string()) } else { FormatError::NotAProject(e.to_string()) })?;
+    if probe.history.is_some() && bytes.len() > 4 * 1024 * 1024 {
+        return Err(FormatError::Corrupt("native history file exceeds 4 MiB".into()));
+    }
     let found = probe_version(&probe)?;
     check_supported(found)?;
     if found == SCHEMA_VERSION {
@@ -229,6 +248,7 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
+    loaded.history.validate_project(&loaded.project).map_err(FormatError::Corrupt)?;
     // Out-of-range audio stream data is repaired, not refused: failing the load would lose the
     // whole project over one bad index. A media item keeps its first `MAX_AUDIO_STREAMS` streams; a
     // clip pointing past that plays stream 0.
@@ -406,6 +426,11 @@ fn v20_to_v21(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+// v21 -> v22: missing essential history defaults to empty, never to optional view state.
+fn v21_to_v22(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -431,9 +456,9 @@ mod tests {
         tr.mixer.offset_intents.insert(LANE_VOLUME_OFFSET.into(), OffsetCurveIntent { by: "fixture".into(), basis: "0".repeat(64) });
         let bytes = encode(&p, false);
         let mut current: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(detect_version(&current).unwrap(), 21);
+        assert_eq!(detect_version(&current).unwrap(), 22);
         assert_eq!(decode(&bytes).unwrap().project, p);
-        current["schema_version"] = serde_json::json!(22);
+        current["schema_version"] = serde_json::json!(23);
         assert!(decode(&serde_json::to_vec(&current).unwrap()).is_err());
     }
 
@@ -447,7 +472,7 @@ mod tests {
         assert!(restored.project.sequence(id).unwrap().program_extent.is_none());
         project.sequence_mut(id).unwrap().program_extent = Some(filmcraft_project::ProgramExtentPolicy::Poema);
         let bytes = encode(&project, false);
-        assert_eq!(detect_version(&serde_json::from_slice(&bytes).unwrap()).unwrap(), 21);
+        assert_eq!(detect_version(&serde_json::from_slice(&bytes).unwrap()).unwrap(), 22);
         let restored = decode(&bytes).unwrap();
         assert_eq!(restored.project, project);
         assert_eq!(restored.project.sequence(id).unwrap().program_extent, Some(filmcraft_project::ProgramExtentPolicy::Poema));
@@ -462,7 +487,7 @@ mod tests {
 
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 21);
+        assert_eq!(SCHEMA_VERSION, 22);
     }
 
     #[test]
@@ -633,3 +658,6 @@ mod tests {
         assert!(matches!(e, FormatError::Migration { from: 2, .. }), "{e}");
     }
 }
+
+#[cfg(test)]
+mod history_tests;

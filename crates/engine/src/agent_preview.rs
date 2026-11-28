@@ -15,6 +15,7 @@ struct Prepared {
     basis: Weak<Project>,
     revision: u64,
     sequence: Option<ItemId>,
+    scope: Option<ItemId>,
     editor: Vec<u8>,
     created: Instant,
     project: Arc<Project>,
@@ -91,6 +92,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>) -> Result<Va
             basis: Arc::downgrade(&project),
             revision,
             sequence,
+            scope,
             editor,
             created: Instant::now(),
             project: staged.project,
@@ -119,6 +121,22 @@ pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut result = agent_bridge::commit_prepared(s, p, &prepared.label, prepared.project, prepared.state, prepared.results)?;
     result["changed"] = json!(true);
+    Ok(result)
+}
+pub(crate) fn hold(s: &mut Session, p: &Value) -> Result<Value> {
+    agent_bridge::guard(s, p, "agent.holdPreview")?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "preview" | "receipt"))) {
+        return Err(bad("agent.holdPreview", "only native preview identity and held receipt accepted"));
+    }
+    let id = p["preview"].as_str().ok_or_else(|| bad("agent.holdPreview", "need preview id"))?;
+    let prepared = s.agent_bridge.previews.pending.get(id).ok_or_else(|| bad("agent.holdPreview", "unknown or consumed preview"))?;
+    if !current(prepared, s) || prepared.editor != editor_basis(s)? || !prepared.changed {
+        return Err(bad("agent.holdPreview", "proposal expired, unchanged or basis changed"));
+    }
+    let scope = prepared.scope.ok_or_else(|| bad("agent.holdPreview", "held proposals require explicit sequence scope"))?;
+    let project = prepared.project.clone();
+    let result = crate::poema_versions::hold(s, p, project, scope)?;
+    s.agent_bridge.previews.pending.remove(id);
     Ok(result)
 }
 pub(crate) fn discard(s: &mut Session, p: &Value) -> Result<Value> {
