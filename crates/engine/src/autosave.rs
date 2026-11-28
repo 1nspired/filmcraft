@@ -639,6 +639,7 @@ struct Snapshot {
     project_lease: Option<Arc<crate::project_owner::ProjectLease>>,
     lease_epoch: Option<u64>,
     project: Arc<Project>,
+    history: Arc<filmcraft_project::SequenceHistory>,
     revision: u64,
     path: Option<String>,
 }
@@ -764,12 +765,13 @@ impl Persistence {
     pub(crate) fn send_dirty(
         &self,
         project: Arc<Project>,
+        history: Arc<filmcraft_project::SequenceHistory>,
         revision: u64,
         path: Option<String>,
         project_lease: Option<Arc<crate::project_owner::ProjectLease>>,
     ) {
         let lease_epoch = project_lease.as_ref().map(|lease| lease.epoch());
-        let _ = self.tx.send(Msg::Dirty(Snapshot { project, revision, path, project_lease, lease_epoch }));
+        let _ = self.tx.send(Msg::Dirty(Snapshot { project, history, revision, path, project_lease, lease_epoch }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -984,7 +986,7 @@ impl Worker {
     fn write_journal(&mut self) {
         let Some(s) = &self.latest else { return };
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        let bytes = filmcraft_format::encode_with_history(&s.project, None, Some(&s.history), false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();
@@ -1035,7 +1037,7 @@ impl Worker {
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        let bytes = filmcraft_format::encode_with_history(&s.project, None, Some(&s.history), false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();

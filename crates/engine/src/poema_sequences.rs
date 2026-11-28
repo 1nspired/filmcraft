@@ -100,6 +100,8 @@ pub(crate) fn create(s: &mut Session, params: &Value) -> Result<Value> {
             let id = project.add_item(&r.name, source.label, source.kind, None);
             let item = project.item_mut(id).ok_or_else(|| bad(CREATE, "created item is missing"))?;
             item.metadata = source.metadata;
+            // A current-cut copy is never a copy of its pending approval.
+            item.metadata.remove(crate::poema_versions::HELD);
             item.split = source.split;
             id
         } else {

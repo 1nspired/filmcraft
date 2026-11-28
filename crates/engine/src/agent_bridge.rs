@@ -260,6 +260,7 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>)
     let mut staged = Session::new(s.services.clone());
     staged.agent_bridge.staging = true;
     staged.project = s.project.clone();
+    staged.sequence_history = s.sequence_history.clone();
     staged.state = s.state.clone();
     staged.media = s.media.clone();
     staged.prefs = s.prefs.clone();
@@ -302,6 +303,19 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>)
     Ok((staged, results, label.to_owned()))
 }
 pub(crate) fn commit_prepared(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    project: Arc<filmcraft_project::Project>,
+    state: crate::EditorState,
+    results: Vec<Value>,
+) -> Result<Value> {
+    let history = crate::poema_versions::captured(s, &project)?;
+    let result = commit_archived(s, p, label, project, state, results)?;
+    s.sequence_history = history;
+    Ok(result)
+}
+pub(crate) fn commit_archived(
     s: &mut Session,
     p: &Value,
     label: &str,
@@ -472,6 +486,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"token":str,"sequence":id,"operations":[{"command":str,"params":object}],"label":str?}"#,
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)
         },
+        spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
+        spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
+        spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
+        spec("poema.versionInfo", "Read native editorial versions", crate::poema_versions::info, false),
+        spec("poema.declareVersionFloor", "Reserve imported native version ids", crate::poema_versions::floor, true),
+        spec("agent.approveHeld", "Approve native held proposal", crate::poema_versions::approve, true),
+        spec("agent.discardHeld", "Discard native held proposal", crate::poema_versions::discard, true),
         spec("agent.commitPreview", "Commit checked Poema preview", crate::agent_preview::commit, true),
         spec("agent.discardPreview", "Discard Poema preview", crate::agent_preview::discard, false),
         spec("agent.undo", "Undo owned Poema batch", |s, p| history(s, p, false), true),

@@ -1141,6 +1141,7 @@ fn build() -> Vec<CommandSpec> {
             let name = str_p(p, "name").unwrap_or("Untitled").to_string();
             s.project_lease = None;
             s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
+            s.sequence_history = Default::default();
             s.history = Default::default();
             s.history.limit = 200;
             s.state = crate::Session::default().state;
@@ -1156,6 +1157,7 @@ fn build() -> Vec<CommandSpec> {
             s.project_lease = None;
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
+            s.sequence_history = Default::default();
             s.history = Default::default();
             s.history.limit = 200;
             s.state = crate::Session::default().state;
@@ -4370,7 +4372,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
-    let bytes = filmcraft_format::encode_with_view(&project, Some(&view), false);
+    let bytes = filmcraft_format::encode_with_history(&project, Some(&view), Some(&s.sequence_history), false);
     let mut backup = None;
     if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
         let b = schema_backup_path(path, s.loaded_schema);
@@ -4421,6 +4423,7 @@ fn install_project(
     let first = proj.sequences().next().map(|i| i.id);
     s.media.add_stored(&proj, path.as_deref());
     s.project = std::sync::Arc::new(proj);
+    s.sequence_history = Default::default();
     s.history = Default::default();
     s.history.limit = 200;
     s.state = crate::Session::default().state;
@@ -4452,6 +4455,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     }
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     install_project(s, loaded.project, Some(path.to_string()), true, lease.clone());
+    s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(view) = loaded.view.filter(|_| s.prefs.timeline.restore_open_sequences) {
         s.restore_project_view(view);
     }
@@ -4480,6 +4484,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
     install_project(s, loaded.project, c.meta.project_path.clone(), false, lease);
+    s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }

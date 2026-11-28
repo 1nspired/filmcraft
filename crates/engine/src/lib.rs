@@ -52,6 +52,9 @@ mod poema_sequences;
 #[cfg(test)]
 mod poema_sequences_tests;
 mod poema_track_curve;
+mod poema_versions;
+#[cfg(test)]
+mod poema_versions_tests;
 pub mod presets;
 pub mod previews;
 pub mod project_manager;
@@ -398,6 +401,8 @@ pub struct Session {
     pub command_journal: agent_bridge::CommandJournal,
     pub(crate) agent_bridge: agent_bridge::BridgeState,
     pub project: Arc<Project>,
+    /// Essential immutable versions are deliberately independent of Project Undo.
+    pub sequence_history: Arc<filmcraft_project::SequenceHistory>,
     pub history: History,
     pub revision: u64,
     pub saved_revision: u64,
@@ -520,6 +525,7 @@ impl Session {
             agent_bridge: Default::default(),
             project_lease: None,
             project: Arc::new(Project::new("Untitled")),
+            sequence_history: Default::default(),
             history: History { limit: 200, ..Default::default() },
             revision: 1,
             saved_revision: 1,
@@ -642,7 +648,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.revision, self.path.clone(), self.project_lease.clone());
+            p.send_dirty(self.project.clone(), self.sequence_history.clone(), self.revision, self.path.clone(), self.project_lease.clone());
         } else {
             p.send_clean();
         }

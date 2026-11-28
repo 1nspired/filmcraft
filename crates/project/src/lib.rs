@@ -11,8 +11,10 @@
 
 mod clip_identity;
 mod program_extent;
+mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};
 pub use program_extent::ProgramExtentPolicy;
+pub use sequence_history::{MAX_EDITORIAL_VERSION, MAX_HISTORY_KEYS, MAX_SEQUENCE_VERSIONS, SequenceHistory, SequenceVersion};
 
 pub mod caption;
 pub mod effect;

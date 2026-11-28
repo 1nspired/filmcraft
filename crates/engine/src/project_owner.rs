@@ -263,7 +263,7 @@ fn checkpoint_impl(s: &mut Session, p: &serde_json::Value, freeze: bool) -> Resu
         }
     }
     let view = s.project_view();
-    let bytes = filmcraft_format::encode_with_view(&s.project, Some(&view), false);
+    let bytes = filmcraft_format::encode_with_history(&s.project, Some(&view), Some(&s.sequence_history), false);
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(bad("poema.checkpoint", "checkpoint exceeds 4MiB"));
     }
