@@ -47,6 +47,7 @@ mod poema_extent;
 mod poema_human_trim;
 mod poema_metadata;
 mod poema_monitor;
+mod poema_retime;
 mod poema_scalar_curve;
 mod poema_sequences;
 #[cfg(test)]
