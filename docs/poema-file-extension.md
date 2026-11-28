@@ -11,3 +11,9 @@ The one-time legacy reader accepts the fork's v16–v22 meaning, applies the las
 Save, checkpoint, autosave and recovery use fallible serialization and propagate errors before replacing a valid file. Upstream document-relative media paths are used for the live project. History snapshots retain their existing immutable source references. Whole-project managed history round trips remain required. History-aware project subsetting/media collection and native shared interchange that cannot preserve Poema state explicitly refuse; they are not advertised as completed capabilities. Existing Poema Resolve/Premiere/FCP/Avid export adapters are unchanged.
 
 Synthetic original fixtures in crates/format/src/poema_extension_tests.rs independently build historical envelopes, retain every value on migration, reopen current files exactly, exercise corrupt extensions and show the unchanged shared upstream decoder's refusal. No client film or media is read.
+
+## Platforms and managed file leases
+
+Poema-managed files are Unix-only (macOS, Linux and FreeBSD) until Windows managed leases receive their own proof. On non-Unix platforms, including Windows, save, save-copy, managed autosave and recovery refuse with `managed file leases are not proved on this platform` before writing, replacing a file or installing recovered state. Saved and unsaved recovery candidates, including their essential history and pending approval pointer, remain intact. Ordinary FilmCraft projects do not acquire this Poema restriction.
+
+The save/open and autosave/crash-recovery tests run on every platform: Unix retains the complete archive and pending-pointer round-trip assertions; non-Unix verifies the intended refusal, unchanged in-memory state and unchanged directory entries, bytes and metadata. Synthetic recovery journals are original @1nspired fixtures; no client data is used.

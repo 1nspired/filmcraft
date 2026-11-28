@@ -759,6 +759,7 @@ impl Session {
     /// the data directory and finds unsaved changes left by sessions that died
     /// ([`Session::recovery_candidates`]).
     pub fn start_autosave(&mut self, cfg: autosave::AutosaveConfig) -> std::io::Result<()> {
+        project_owner::platform(&self.project).map_err(std::io::Error::other)?;
         let prefs_path = cfg.data_dir.join("preferences.json");
         self.prefs = autosave::Preferences::load(&prefs_path);
         // a restart restores the persisted Selection Follows Playhead toggle (#3089)
@@ -791,6 +792,12 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
+        if self.persistence.is_some()
+            && let Err(e) = project_owner::platform(&self.project)
+        {
+            self.log.push(panels::Level::Error, "project ownership", e.to_string());
+            return;
+        }
         if let Err(e) = project_owner::current(self) {
             if let Some(p) = &self.persistence {
                 p.send_clean();

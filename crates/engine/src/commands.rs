@@ -2066,6 +2066,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(s.persistence.as_ref().map(|p| p.candidates_json()).unwrap_or_else(|| json!([])))
         }),
         cmd!("file.autoSaveNow", "Auto Save Now", [], None, "{}", always, |s, _| {
+            crate::project_owner::platform(&s.project)?;
             let per = s.persistence.as_ref().ok_or_else(|| EngineError::Other("auto-save is not running in this session".into()))?;
             let r = per.auto_save_now().map_err(EngineError::Other)?;
             s.poll_persistence();
@@ -5565,6 +5566,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    crate::project_owner::platform(&loaded.project)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
     install_project_owned(s, loaded.project, c.meta.project_path.clone(), false, lease);
     s.sequence_history = std::sync::Arc::new(loaded.history);

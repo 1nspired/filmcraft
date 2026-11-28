@@ -37,6 +37,12 @@ fn sidecar(path: &Path) -> PathBuf {
     name.push(".poema-owner.lock");
     PathBuf::from(name)
 }
+pub(crate) fn platform(project: &Project) -> Result<()> {
+    if !cfg!(unix) && marked(project) {
+        return Err(error("managed file leases are not proved on this platform"));
+    }
+    Ok(())
+}
 fn marked(project: &Project) -> bool {
     project.items.values().any(|item| item.metadata.contains_key("poema.editorial.v1"))
 }
