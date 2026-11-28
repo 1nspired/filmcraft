@@ -43,3 +43,5 @@ Additional adaptations outside conflicting hunks preserve Poema fields in new up
 The shared format dependency is unchanged at upstream’s `33fb95c7189686cab2fc0a6dbc1882ce7237e2c2` pin. Other craft-libs dependencies retain upstream’s `a4db799563c9ccd7217e1731ec34c58f6ba57248` pin. This upstream split pin is inherited, not introduced by a feature change. No changes are sent to storytold repositories.
 
 Strict Clippy adaptations preserve behavior: simplify two upstream boolean expressions (`ui-egui/dock.rs`, `app/window.rs`), replace the old bridge `map(...).flatten()` with `and_then`, remove a unit-valued send binding, and extract the existing Cubic graph-handle drawing/gesture block into its own helper so the combined graph remains within the complexity limit. No lint is suppressed.
+
+Full-suite repairs retain the upstream Save-error path contract through ownership preflight errors and install upstream’s headless UI runtime in the existing Poema content harness. Existing UI assertions are unchanged. The initial full Cargo result, and independent upstream reproductions of any other failures, are reported separately.

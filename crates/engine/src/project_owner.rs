@@ -54,7 +54,7 @@ pub(crate) fn required(project: &Project, path: &str) -> Result<bool> {
     match canonical(Path::new(path)) {
         Ok(path) => present(&sidecar(&path)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(error(e)),
+        Err(e) => Err(error(format!("{path}: {e}"))),
     }
 }
 #[derive(Debug)]
