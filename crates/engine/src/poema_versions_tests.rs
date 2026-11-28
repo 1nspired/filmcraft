@@ -16,7 +16,9 @@ struct DiskEntry {
 fn disk_state(root: &std::path::Path) -> DiskState {
     fn visit(root: &std::path::Path, path: &std::path::Path, out: &mut DiskState) {
         let meta = std::fs::symlink_metadata(path).unwrap();
-        let bytes = if meta.is_file() { std::fs::read(path).unwrap() } else { Vec::new() };
+        // Windows locks the empty ordinary autosave journal lock file against reads.
+        // Exact length zero proves its empty contents; every nonempty file is read.
+        let bytes = if meta.is_file() && meta.len() != 0 { std::fs::read(path).unwrap() } else { Vec::new() };
         out.insert(
             path.strip_prefix(root).unwrap().to_path_buf(),
             DiskEntry { directory: meta.is_dir(), length: meta.len(), modified: meta.modified().unwrap(), readonly: meta.permissions().readonly(), bytes },
