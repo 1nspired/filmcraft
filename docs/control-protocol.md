@@ -279,3 +279,15 @@ resizes the root split; path entries use `false` for the first child and `true` 
 the second. `{"action":{"MoveFloating":{"panel":"Info","rect":[45,65,420,320]}}}`
 repositions and resizes the floating group containing Info. Invalid actions leave the
 layout unchanged. Pointer gestures dispatch through this same catalog command.
+
+### Poema linked-sound sync intent
+
+`poema.setSyncOffset {clip, offset}` sets an audio component's absolute canonical
+sync offset (`offset` is signed decimal ticks at saved microsecond precision),
+within ±240 sequence frames. It resolves picture + baseline + offset, clamps at
+zero and carves same-track sound neighbours through the native component edit
+engine. Source ranges, relationship intent and surviving carriers are retained.
+The bounded receipt names the affected native pieces; policy/carrier annotations
+are attached in the guarded host batch. The command clones/checks and journals
+one Undo entry, and refuses unproved rich/transition profiles before publication.
+No project format or upstream schema number changes.

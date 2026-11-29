@@ -183,6 +183,7 @@ fn allowed(id: &str) -> bool {
             | "poema.replacePicture"
             | "poema.linkComponents"
             | "poema.insertComponents"
+            | "poema.setSyncOffset"
             | "poema.reframePicture"
             | "poema.setPictureFrame"
             | "poema.beatOverlays"
@@ -472,6 +473,7 @@ fn spec(id: &'static str, label: &'static str, run: fn(&mut Session, &Value) -> 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
+        spec("poema.setSyncOffset", "Set linked sound sync offset", crate::poema_components::sync_offset, true),
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),

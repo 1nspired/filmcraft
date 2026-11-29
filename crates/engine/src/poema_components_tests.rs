@@ -29,6 +29,102 @@ fn clip(s: &Session, q: ItemId, id: u64) -> &filmcraft_project::TrackItem {
     s.project.sequence(q).unwrap().find_item(ClipId(id)).unwrap().1
 }
 #[test]
+fn sync_offset_is_absolute_after_clamping_and_preserves_source_relationship_undo_and_journal() {
+    let (mut s, q, item) = fixture();
+    let added = s.execute("poema.insertComponents", intent(&s, item, 1, 3, 0, "link_sync")).unwrap();
+    let v = added["video"].as_u64().unwrap();
+    let a = added["audio"].as_u64().unwrap();
+    let before = s.project.clone();
+    let original = clip(&s, q, a).clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    for seconds in [-2, -1, 1] {
+        let result = s.execute("poema.setSyncOffset", json!({"clip":a,"offset":(seconds*TICKS_PER_SECOND).to_string()})).unwrap();
+        let mut expected = original.clone();
+        expected.start = Tick(seconds.max(0) * TICKS_PER_SECOND);
+        assert_eq!(clip(&s, q, a), &expected);
+        assert_eq!(clip(&s, q, v), before.sequence(q).unwrap().find_item(ClipId(v)).unwrap().1);
+        assert_eq!(result["overwrites"], json!([]));
+        let links = ComponentLinks::read(&s.project, q).unwrap().unwrap();
+        assert_eq!(links.groups[0].sync_offsets[&a.to_string()], (seconds * TICKS_PER_SECOND).to_string());
+        assert_eq!(events.try_recv().unwrap()["command"], "poema.setSyncOffset");
+    }
+    assert_eq!(s.history.undo.len(), depth + 3);
+    let after = s.project.clone();
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(s.project, before);
+    for _ in 0..3 {
+        s.execute("edit.redo", json!({})).unwrap();
+    }
+    assert_eq!(s.project, after);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+}
+#[test]
+fn sync_offset_rejects_unlinked_picture_submicro_and_out_of_bound_without_prefix() {
+    let (mut s, q, item) = fixture();
+    let added = s.execute("poema.insertComponents", intent(&s, item, 1, 2, 0, "link_sync")).unwrap();
+    let a = added["audio"].as_u64().unwrap();
+    let v = added["video"].as_u64().unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    for params in [
+        json!({"clip":v,"offset":"0"}),
+        json!({"clip":a,"offset":"1"}),
+        json!({"clip":a,"offset":(11*TICKS_PER_SECOND).to_string()}),
+        json!({"clip":u64::MAX,"offset":"0"}),
+    ] {
+        assert!(s.execute("poema.setSyncOffset", params).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    s.execute("poema.unlinkComponents", json!({"clips":[a]})).unwrap();
+    let unlinked = s.project.clone();
+    assert!(s.execute("poema.setSyncOffset", json!({"clip":a,"offset":"0"})).is_err());
+    assert_eq!(s.project, unlinked);
+    assert!(s.project.sequence(q).is_some());
+}
+#[test]
+fn sync_offset_overwrites_neighbours_natively_and_preserves_surviving_carriers() {
+    for (landing, count) in [(0, 1), (1, 2), (2, 1), (3, 0)] {
+        let (mut s, q, item) = fixture();
+        let added = s.execute("poema.insertComponents", intent(&s, item, 0, 1, 0, "link_sync")).unwrap();
+        let a = added["audio"].as_u64().unwrap();
+        let track = s.project.sequence(q).unwrap().audio_tracks[0].id;
+        let neighbour=s.execute("poema.insertComponents",json!({"item":item.0,"video":false,"audio":true,"audioTrack":track.0,"sourceIn":(2*TICKS_PER_SECOND).to_string(),"sourceOut":((if landing==3 {3} else {5})*TICKS_PER_SECOND).to_string(),"start":((if landing==3 {4} else {1})*TICKS_PER_SECOND).to_string()})).unwrap()["audio"].as_u64().unwrap();
+        s.execute("poema.setCarrier",json!({"clip":neighbour,"identity":{"id":"b_neighbour","handoffSpans":[{"carrier":"poema:sel_neighbour poema:bite_neighbour","sourceIn":(2*TICKS_PER_SECOND).to_string(),"sourceOut":(5*TICKS_PER_SECOND).to_string()}]}})).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let result = s.execute("poema.setSyncOffset", json!({"clip":a,"offset":((landing+1)*TICKS_PER_SECOND).to_string()})).unwrap();
+        assert_eq!(result["overwrites"][0]["original"], neighbour);
+        let pieces = result["overwrites"][0]["pieces"].as_array().unwrap();
+        assert_eq!(pieces.len(), if landing == 3 { 0 } else { count });
+        // The independent intervals are [1,4], with one second punched out.
+        let expected = match landing {
+            0 => vec![(2, 4, 3, 5)],
+            1 => vec![(1, 2, 2, 3), (3, 4, 4, 5)],
+            2 => vec![(1, 3, 2, 4)],
+            _ => vec![],
+        };
+        for (piece, (start, end, input, output)) in pieces.iter().zip(expected) {
+            let c = clip(&s, q, piece.as_u64().unwrap());
+            assert_eq!(
+                (c.start, c.end(), c.source_in, c.source_out()),
+                (Tick(start * TICKS_PER_SECOND), Tick(end * TICKS_PER_SECOND), Tick(input * TICKS_PER_SECOND), Tick(output * TICKS_PER_SECOND))
+            );
+            assert_eq!(
+                c.identity.as_ref().unwrap().handoff_spans,
+                before.sequence(q).unwrap().find_item(ClipId(neighbour)).unwrap().1.identity.as_ref().unwrap().handoff_spans
+            );
+        }
+        assert_eq!(s.history.undo.len(), depth + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+#[test]
 fn repeated_av_insert_uses_native_membership_carries_existing_sound_and_is_one_undo() {
     let (mut s, q, item) = fixture();
     let initial = s.project.clone();
