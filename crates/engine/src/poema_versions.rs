@@ -186,16 +186,7 @@ fn pending(project: &Project, id: ItemId) -> Result<Pending> {
     }
     serde_json::from_str(text).map_err(|e| bad(CMD, e.to_string()))
 }
-pub(crate) fn hold(s: &mut Session, p: &Value, project: Arc<Project>, sequence: ItemId) -> Result<Value> {
-    let before = required(&s.project, sequence)?;
-    let candidate = required(&project, sequence)?;
-    let key = SequenceHistory::key(&before.project, &before.alias).map_err(|e| bad(CMD, e))?;
-    if candidate.project != before.project
-        || candidate.alias != before.alias
-        || candidate.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))?
-    {
-        return Err(bad(CMD, "proposal must use exact next native version and same identity"));
-    }
+fn receipt(p: &Value) -> Result<Value> {
     let props = p.get("receipt").filter(|v| v.is_object()).ok_or_else(|| bad(CMD, "need bounded held receipt"))?.clone();
     if serde_json::to_vec(&props).map_err(|e| bad(CMD, e.to_string()))?.len() > 16384
         || props.as_object().is_some_and(|v| v.keys().any(|k| !matches!(k.as_str(), "created" | "placed" | "slots" | "assembly")))
@@ -206,6 +197,82 @@ pub(crate) fn hold(s: &mut Session, p: &Value, project: Arc<Project>, sequence: 
     {
         return Err(bad(CMD, "unknown or excessive held receipt"));
     }
+    Ok(props)
+}
+fn media_context(project: &Project) -> Result<Vec<u8>> {
+    let media: Vec<_> = project.items.values().filter(|i| !matches!(i.kind, ItemKind::Sequence(_))).collect();
+    crate::native_document::bounded_json(&(media, &project.settings, &project.luts, &project.source_graphics, &project.narrations))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HoldCurrent {
+    token: String,
+    sequence: u64,
+    version: u64,
+    standing_version: u64,
+    receipt: Value,
+}
+/// Hold an already published cut. The caller supplies addresses, never a graph.
+pub(crate) fn hold_current(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::agent_bridge::guard(s, p, "agent.holdCurrent")?;
+    let r: HoldCurrent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let _ = (&r.token, &r.receipt);
+    let id = ItemId(r.sequence);
+    let current = required(&s.project, id)?;
+    if current.version != r.version || r.standing_version >= current.version {
+        return Err(bad(CMD, "hold needs the reviewed current version and an older immutable standing version"));
+    }
+    let props = receipt(p)?;
+    let key = SequenceHistory::key(&current.project, &current.alias).map_err(|e| bad(CMD, e))?;
+    let standing = s
+        .sequence_history
+        .versions
+        .get(&key)
+        .and_then(|v| v.get(&r.standing_version))
+        .ok_or_else(|| bad(CMD, "standing version has no transferred immutable native graph"))?;
+    let address = required(&standing.snapshot, standing.native_sequence)?;
+    if standing.native_sequence != id || address.project != current.project || address.alias != current.alias || address.version != r.standing_version {
+        return Err(bad(CMD, "standing graph has a different native editorial identity"));
+    }
+    if let Some(archived) = s.sequence_history.versions.get(&key).and_then(|v| v.get(&current.version))
+        && archived.signature != signature(&s.project, id)?
+    {
+        return Err(bad(CMD, "current graph diverged from its immutable version; no hold published"));
+    }
+    if media_context(&standing.snapshot)? != media_context(&s.project)? {
+        return Err(bad(CMD, "standing media/settings changed; their hold proof is not implemented"));
+    }
+    let now = s.project.item(id).ok_or_else(|| bad(CMD, "current sequence missing"))?;
+    let prior = standing.snapshot.item(id).ok_or_else(|| bad(CMD, "standing sequence missing"))?;
+    if now.name != prior.name || now.metadata.get(crate::poema_sequences::RECORD_KEY) != prior.metadata.get(crate::poema_sequences::RECORD_KEY) {
+        return Err(bad(CMD, "catalog changes between standing and current cuts need their separate hold proof"));
+    }
+    let mut history = (*s.sequence_history).clone();
+    retain(&mut history, s.project.clone(), &current)?;
+    let mut live = (*s.project).clone();
+    live.items.insert(id, prior.clone());
+    let held = Pending { version: current.version, base: signature(&live, id)?, props };
+    live.item_mut(id)
+        .ok_or_else(|| bad(CMD, "standing sequence disappeared"))?
+        .metadata
+        .insert(HELD.into(), serde_json::to_string(&held).map_err(|e| bad(CMD, e.to_string()))?);
+    preflight(&live, &history)?;
+    let result = crate::agent_bridge::commit_archived(s, p, "Hold published native finish", Arc::new(live), s.state.clone(), vec![])?;
+    s.sequence_history = Arc::new(history);
+    s.fix_state();
+    Ok(json!({"protocol":1,"version":current.version,"standingVersion":r.standing_version,"native":result}))
+}
+pub(crate) fn hold(s: &mut Session, p: &Value, project: Arc<Project>, sequence: ItemId) -> Result<Value> {
+    let before = required(&s.project, sequence)?;
+    let candidate = required(&project, sequence)?;
+    let key = SequenceHistory::key(&before.project, &before.alias).map_err(|e| bad(CMD, e))?;
+    if candidate.project != before.project
+        || candidate.alias != before.alias
+        || candidate.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))?
+    {
+        return Err(bad(CMD, "proposal must use exact next native version and same identity"));
+    }
+    let props = receipt(p)?;
     let pending = Pending { version: candidate.version, base: signature(&s.project, sequence)?, props };
     let mut history = (*s.sequence_history).clone();
     retain(&mut history, s.project.clone(), &before)?;

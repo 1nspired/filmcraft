@@ -513,6 +513,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec("agent.previewProject", "Preview atomic scoped ruling follow", crate::agent_preview::preview_project, false)
         },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
+        spec("agent.holdCurrent", "Hold published native finish", crate::poema_versions::hold_current, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
         spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
         spec("poema.versionInfo", "Read native editorial versions", crate::poema_versions::info, false),
