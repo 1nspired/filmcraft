@@ -307,3 +307,15 @@ fn extension_v3_validates_ruling_record_shape_and_capacity_before_installing_his
     let restored = decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
     assert_eq!(restored.project, p);
 }
+
+#[test]
+fn v3_unrelated_ruling_words_do_not_enable_component_link_state() {
+    let (p, mut history) = fixture();
+    history.follow_records.insert(SequenceHistory::key("p_fixture","q_fixture").unwrap(),vec![serde_json::json!({"key":"c_words","action":"flagged","version":1,"words":["poema.componentLinks.v1"],"notes":{"poema.componentLinks.v1":"ordinary words, not sequence metadata"}})]);
+    let bytes = try_encode_with_history(&p, None, Some(&history), false).unwrap();
+    let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+    wire["poema_extension"]["version"] = serde_json::json!(3);
+    let loaded = decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    assert_eq!(loaded.project, p);
+    assert_eq!(loaded.history, history);
+}
