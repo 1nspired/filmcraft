@@ -62,11 +62,12 @@ fn has_framing(project: &Project) -> bool {
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
 }
+fn programme_field(path: &[String]) -> bool {
+    path.len() == 5 && path[0] == "items" && path[1].parse::<u64>().is_ok() && path[2] == "kind" && path[3] == "Sequence" && path[4] == "program_transitions"
+}
 fn field(key: &str, parent: &str, value: &Value) -> bool {
-    matches!(
-        key,
-        "source_end_offset" | "program_extent" | "program_transitions" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle"
-    ) || key == "identity" && value.get("id").is_some_and(Value::is_string)
+    matches!(key, "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle")
+        || key == "identity" && value.get("id").is_some_and(Value::is_string)
         || parent == "metadata" && key.starts_with("poema.")
         || parent == "lanes" && matches!(key, "volume.offset" | "pan.offset")
         || key == "interp" && value == "Cubic"
@@ -82,7 +83,7 @@ fn extract(node: &mut Value, path: &mut Vec<String>, entries: &mut Vec<Entry>, d
             let keys: Vec<_> = obj.keys().cloned().collect();
             for key in keys {
                 path.push(key.clone());
-                if obj.get(&key).is_some_and(|v| field(&key, &parent, v)) {
+                if obj.get(&key).is_some_and(|v| field(&key, &parent, v) || programme_field(path)) {
                     let value = obj.remove(&key).ok_or_else(|| error("extension field disappeared"))?;
                     // Keep a neutral enum/effect placeholder in the upstream core;
                     // its exact value exists only in the mandatory extension.
@@ -123,7 +124,7 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
         let parent = entry.path.iter().rev().nth(1).map(String::as_str).unwrap_or("");
         if entry.path.len() > MAX_DEPTH
             || entry.path.first().is_none_or(|p| p != "items")
-            || !field(key, parent, &entry.value)
+            || !(field(key, parent, &entry.value) || programme_field(&entry.path))
             || !seen.insert(entry.path.clone())
         {
             return Err(error("invalid or duplicate Poema extension address"));

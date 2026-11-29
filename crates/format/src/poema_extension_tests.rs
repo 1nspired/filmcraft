@@ -41,6 +41,15 @@ fn programme_envelopes_require_v6_in_live_and_archived_native_graphs() {
 
 #[test]
 fn old_v5_files_and_opaque_programme_words_do_not_acquire_a_new_envelope() {
+    let mut ordinary = Project::new("Own ordinary metadata");
+    let seq = ordinary.new_sequence("ordinary", Default::default(), 1, 0, None);
+    ordinary.item_mut(seq).unwrap().metadata.insert("program_transitions".into(), "ordinary notes, not a sequence envelope".into());
+    let bytes = try_encode_with_history(&ordinary, None, None, false).unwrap();
+    let plain: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(plain["format"], FORMAT_ID, "an ordinary metadata spelling must not require Poema support");
+    assert!(plain.get("poema_extension").is_none());
+    assert_eq!(decode(&bytes).unwrap().project, ordinary);
+
     let (mut p, history) = fixture();
     let q = p.sequences().next().unwrap().id;
     p.item_mut(q).unwrap().metadata.insert("poema.notes.v1".into(), "program_transitions are ordinary words here".into());

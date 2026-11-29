@@ -86,7 +86,9 @@ there is no Node pose cache or fallback writer.
 ## Programme-wide picture and mix envelopes (extension v6)
 
 Version6 persists optional native Sequence.program_transitions by exact typed
-project address. A dip references its neighboring spine clips; a terminal fade
+project address. An ordinary metadata key with the same spelling remains in
+the ordinary core and cannot acquire the Poema discriminator.
+A dip references its neighboring spine clips; a terminal fade
 references its ending picture. Native geometry supplies their current endpoints,
 and the next spine clip (or programme end) supplies terminal restore. Neither
 Poema annotations nor saved host timestamps supply rendered geometry. Native
