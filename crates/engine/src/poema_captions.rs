@@ -28,7 +28,8 @@ struct Track {
 struct Import {
     tracks: Vec<Track>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Alias {
     fields: Vec<String>,
     props: BTreeMap<String, Value>,
@@ -36,9 +37,12 @@ struct Alias {
     basis_end: String,
     basis_text: String,
 }
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
     tracks: BTreeMap<String, BTreeMap<String, Alias>>,
 }
 fn tick(v: &str) -> Result<Tick> {
@@ -52,24 +56,49 @@ fn literal(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
+    write(s, params, false)
+}
+pub(crate) fn replace(s: &mut Session, params: &Value) -> Result<Value> {
+    write(s, params, true)
+}
+fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
     let r: Import = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     if r.tracks.is_empty() || r.tracks.len() > 8 || r.tracks.iter().map(|t| t.cues.len()).sum::<usize>() > 2048 {
         return Err(bad(CMD, "need 1..8 tracks and at most 2048 caption items"));
     }
     let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    s.edit("Import exact captions", move |p, _| {
-        if p.item(seq).is_some_and(|i| i.metadata.contains_key(KEY)) {
+    let mut candidate = (*s.project).clone();
+    let output = (|| {
+        let p = &mut candidate;
+        let prior: Option<State> = p
+            .item(seq)
+            .and_then(|i| i.metadata.get(KEY))
+            .map(|raw| serde_json::from_str(raw).map_err(|_| bad(CMD, "invalid existing caption evidence")))
+            .transpose()?;
+        if replace {
+            let old = prior.as_ref().ok_or_else(|| bad(CMD, "replacement needs native caption evidence"))?;
+            let wanted: BTreeSet<_> = r.tracks.iter().map(|t| t.track.to_string()).collect();
+            if old.schema != 1
+                || old.origin.as_deref().is_some_and(|s| s != "poema-caption-v1")
+                || old.tracks.keys().cloned().collect::<BTreeSet<_>>() != wanted
+                || p.sequence(seq).is_none_or(|q| q.caption_tracks.iter().map(|t| t.id.0.to_string()).collect::<BTreeSet<_>>() != wanted)
+            {
+                return Err(bad(CMD, "replacement needs the complete known caption namespace"));
+            }
+        }
+        if !replace && prior.is_some() {
             return Err(bad(CMD, "caption import needs a fresh editorial namespace"));
         }
-        let mut state = State { schema: 1, tracks: BTreeMap::new() };
+        let mut state = State { schema: 1, origin: prior.as_ref().and_then(|v| v.origin.clone()), tracks: BTreeMap::new() };
         let mut tracks = BTreeSet::new();
         for row in r.tracks {
             let tid = TrackId(row.track);
             let track = p.sequence(seq).and_then(|q| q.caption_track(tid)).ok_or_else(|| bad(CMD, "no such native caption track"))?;
             if !tracks.insert(tid)
-                || !track.captions.is_empty()
+                || (!replace && !track.captions.is_empty())
                 || track.format != CaptionFormat::Subtitle
                 || track.style != CaptionStyle::default()
+                || track.language != "en"
                 || !track.enabled
                 || track.locked
                 || !track.sync_lock
@@ -77,6 +106,7 @@ pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
             {
                 return Err(bad(CMD, "caption import needs unique empty default native subtitle tracks"));
             }
+            let existing = track.captions.clone();
             let mut previous = Tick::ZERO;
             let mut captions = vec![];
             let mut aliases = BTreeMap::new();
@@ -105,17 +135,28 @@ pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
                     return Err(bad(CMD, "invalid caption source/confidence evidence"));
                 }
                 previous = end;
-                let id = ClipId(p.alloc_id());
                 let text = literal(&cue.text);
+                let alias =
+                    Alias { fields: cue.fields, props: cue.props, basis_start: start.0.to_string(), basis_end: end.0.to_string(), basis_text: text.clone() };
+                let same = existing.iter().find(|c| {
+                    c.start == start
+                        && c.end() == end
+                        && c.text == text
+                        && c.speaker.is_none()
+                        && c.cue_id.is_none()
+                        && c.settings.is_empty()
+                        && prior.as_ref().and_then(|s| s.tracks.get(&row.track.to_string())).and_then(|m| m.get(&c.id.0.to_string())) == Some(&alias)
+                });
+                let id = same.map(|c| c.id).unwrap_or_else(|| ClipId(p.alloc_id()));
                 captions.push(Caption { id, start, duration: end - start, text: text.clone(), speaker: None, cue_id: None, settings: String::new() });
-                aliases.insert(
-                    id.0.to_string(),
-                    Alias { fields: cue.fields, props: cue.props, basis_start: start.0.to_string(), basis_end: end.0.to_string(), basis_text: text },
-                );
+                aliases.insert(id.0.to_string(), alias);
             }
             p.sequence_mut(seq).ok_or(EngineError::NoSequence)?.caption_track_mut(tid).ok_or_else(|| bad(CMD, "caption track disappeared"))?.captions =
                 captions;
             state.tracks.insert(row.track.to_string(), aliases);
+        }
+        if replace && prior.as_ref().is_some_and(|old| old.tracks != state.tracks) {
+            state.origin = Some("poema-caption-v1".into());
         }
         let raw = serde_json::to_string(&state).map_err(|e| bad(CMD, e.to_string()))?;
         if raw.len() > 256 * 1024 {
@@ -123,6 +164,13 @@ pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
         }
         p.item_mut(seq).ok_or(EngineError::NoSequence)?.metadata.insert(KEY.into(), raw);
         Ok(json!({"captions":state.tracks}))
+    })()?;
+    if candidate == *s.project {
+        return Ok(output);
+    }
+    s.edit(if replace { "Replace derived captions" } else { "Import exact captions" }, move |p, _| {
+        *p = candidate;
+        Ok(output)
     })
 }
 
@@ -224,5 +272,46 @@ mod tests {
         let cues: Vec<_> = (0..2049).map(|i| cue(i * 2, i * 2 + 1, "capacity")).collect();
         assert!(s.execute(CMD, json!({"tracks":[{"track":track,"cues":cues}]})).is_err());
         assert!(Arc::ptr_eq(&before, &s.project));
+    }
+    #[test]
+    fn derived_caption_replacement_preserves_unchanged_ids_and_undo_restores_all_evidence() {
+        let (mut s, track) = fixture();
+        let request = json!({"tracks":[{"track":track,"cues":[cue(0,2,"first"),cue(4,6,"second")]}]});
+        s.execute(CMD, request.clone()).unwrap();
+        let before = s.project.clone();
+        let ids: Vec<_> = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions.iter().map(|c| c.id).collect();
+        let depth = s.history.undo.len();
+        s.execute("poema.replaceCaptions", request).unwrap();
+        assert_eq!(*s.project, *before);
+        assert_eq!(s.history.undo.len(), depth);
+        s.execute("poema.replaceCaptions", json!({"tracks":[{"track":track,"cues":[cue(0,2,"first"),cue(4,8,"changed")]}]})).unwrap();
+        let captions = &s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions;
+        assert_eq!(captions[0].id, ids[0]);
+        assert_ne!(captions[1].id, ids[1]);
+        assert_eq!(captions[1].end(), Tick(8));
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *s.project);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+    }
+    #[test]
+    fn derived_captions_can_be_empty_then_regenerated_and_bad_suffix_is_atomic() {
+        let (mut s, track) = fixture();
+        s.execute(CMD, json!({"tracks":[{"track":track,"cues":[cue(0,2,"first")]}]})).unwrap();
+        let before = s.project.clone();
+        let revision = s.revision;
+        for request in [json!({"tracks":[{"track":track,"cues":[cue(0,2,"valid"),cue(2,2,"bad")]}]}), json!({"tracks":[{"track":track+1,"cues":[]}]})] {
+            assert!(s.execute("poema.replaceCaptions", request).is_err());
+            assert!(Arc::ptr_eq(&s.project, &before));
+            assert_eq!(s.revision, revision);
+        }
+        s.execute("poema.replaceCaptions", json!({"tracks":[{"track":track,"cues":[]}]})).unwrap();
+        assert!(s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions.is_empty());
+        let seq = s.state.active_sequence.unwrap();
+        let state: Value = serde_json::from_str(&s.project.item(seq).unwrap().metadata[KEY]).unwrap();
+        assert_eq!(state["origin"], "poema-caption-v1");
+        s.execute("poema.replaceCaptions", json!({"tracks":[{"track":track,"cues":[cue(0,2,"again")]}]})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions[0].plain_lines(), vec!["again"]);
     }
 }
