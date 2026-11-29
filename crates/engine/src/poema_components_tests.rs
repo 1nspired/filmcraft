@@ -25,7 +25,7 @@ fn intent(s: &Session, item: ItemId, input: i64, output: i64, position: usize, i
     let q = s.active_sequence().unwrap();
     json!({"item":item.0,"video":true,"audio":true,"videoTrack":q.video_tracks[0].id.0,"audioTrack":q.audio_tracks[0].id.0,"position":position,"sourceIn":(input*TICKS_PER_SECOND).to_string(),"sourceOut":(output*TICKS_PER_SECOND).to_string(),"durationFrames":(output-input)*24,"linkId":id})
 }
-fn clip<'a>(s: &'a Session, q: ItemId, id: u64) -> &'a filmcraft_project::TrackItem {
+fn clip(s: &Session, q: ItemId, id: u64) -> &filmcraft_project::TrackItem {
     s.project.sequence(q).unwrap().find_item(ClipId(id)).unwrap().1
 }
 #[test]
