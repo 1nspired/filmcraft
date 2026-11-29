@@ -140,3 +140,41 @@ fn invalid_component_suffix_and_locked_requested_member_leave_the_project_unchan
     assert!(s.execute("poema.linkComponents", intent(v, a, b)).is_err());
     assert_eq!(s.project, locked);
 }
+
+#[test]
+fn archived_only_component_links_are_essential_and_validate_before_read_or_write() {
+    let (mut s, v, a, b) = fixture();
+    let original = s.project.clone();
+    s.execute("poema.linkComponents", intent(v, a, b)).unwrap();
+    let linked = s.project.clone();
+    let q = s.state.active_sequence.unwrap();
+    let key = filmcraft_project::SequenceHistory::key("p_fixture", "q_fixture").unwrap();
+    let version = filmcraft_project::SequenceVersion {
+        project_id: "p_fixture".into(),
+        sequence_id: "q_fixture".into(),
+        native_sequence: q,
+        version: 1,
+        snapshot: linked.clone(),
+        signature: "f".repeat(64),
+    };
+    let history = filmcraft_project::SequenceHistory {
+        floors: std::collections::BTreeMap::from([(key.clone(), 1)]),
+        versions: std::collections::BTreeMap::from([(key, std::collections::BTreeMap::from([(1, Arc::new(version))]))]),
+        follow_records: Default::default(),
+    };
+    let bytes = filmcraft_format::try_encode_with_history(&original, None, Some(&history), false).unwrap();
+    let loaded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(loaded.project, *original);
+    assert_eq!(loaded.history, history);
+    let mut old: Value = serde_json::from_slice(&bytes).unwrap();
+    old["poema_extension"]["version"] = json!(3);
+    assert!(filmcraft_format::decode(&serde_json::to_vec(&old).unwrap()).unwrap_err().to_string().contains("version 4"));
+    let mut corrupt = history.clone();
+    let version = corrupt.versions.values_mut().next().unwrap().values_mut().next().unwrap();
+    Arc::make_mut(&mut Arc::make_mut(version).snapshot).item_mut(q).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), "{bad".into());
+    assert!(filmcraft_format::try_encode_with_history(&original, None, Some(&corrupt), false).is_err());
+    let mut bad: Value = serde_json::from_slice(&bytes).unwrap();
+    bad["poema_extension"]["history"]["versions"]["p_fixture|q_fixture"]["1"]["snapshot"]["items"][q.0.to_string()]["metadata"][COMPONENT_LINKS_KEY] =
+        json!("{bad");
+    assert!(filmcraft_format::decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+}
