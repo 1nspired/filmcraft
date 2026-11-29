@@ -105,14 +105,14 @@ pub(crate) fn captured_follows(s: &Session, next: &Arc<Project>, scopes: &[ItemI
     for id in scopes {
         let before = required(&s.project, *id)?;
         let after = required(next, *id)?;
+        if before.project != after.project || before.alias != after.alias {
+            return Err(bad(CMD, "follow scopes must retain their native editorial identity"));
+        }
         if before.version == after.version {
             continue;
         }
         let key = SequenceHistory::key(&before.project, &before.alias).map_err(|e| bad(CMD, e))?;
-        if before.project != after.project
-            || before.alias != after.alias
-            || after.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))?
-        {
+        if after.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))? {
             return Err(bad(CMD, "follow publication must allocate the exact next native editorial version"));
         }
         if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version))

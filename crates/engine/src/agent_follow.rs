@@ -310,6 +310,16 @@ mod version_tests {
         let meta = json!({"schema":1,"project_id":"p_versions","sequence_id":"q_versions","root":{"version":1},"fields":["version"],"settings":{"width":settings.width,"height":settings.height,"fps":settings.frame_rate.as_f64()},"tracks":{},"assets":{},"links":{}});
         Arc::make_mut(&mut s.project).items.get_mut(&q).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), meta.to_string());
         let before = s.project.clone();
+        for (field, value) in [("project_id", "p_foreign"), ("sequence_id", "q_foreign")] {
+            let mut foreign = meta.clone();
+            foreign[field] = json!(value);
+            let read = s.execute("agent.snapshot", json!({})).unwrap();
+            let refused=s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"poema.setSequenceMetadata","params":{"metadata":foreign}}]}],"followAppends":[{"sequence":q.0,"entries":[{"key":"foreign","action":"flagged","version":1}]}]})).unwrap_err();
+            assert!(refused.to_string().contains("retain their native editorial identity"));
+            assert!(Arc::ptr_eq(&before, &s.project));
+            assert!(s.sequence_history.is_empty());
+            assert!(s.history.undo.is_empty());
+        }
         let mut next = meta;
         next["root"]["version"] = json!(2);
         let read = s.execute("agent.snapshot", json!({})).unwrap();
