@@ -51,6 +51,9 @@ mod poema_channel_sum;
 mod poema_component_links;
 #[cfg(test)]
 mod poema_component_links_tests;
+mod poema_components;
+#[cfg(test)]
+mod poema_components_tests;
 mod poema_extent;
 mod poema_human_trim;
 mod poema_metadata;

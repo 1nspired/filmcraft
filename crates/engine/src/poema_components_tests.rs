@@ -1,0 +1,200 @@
+//! Original synthetic native component fixtures by @1nspired.
+use crate::Session;
+use filmcraft_project::{ClipId, ComponentLinks, ItemId, SequenceSettings, TrackKind};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
+use serde_json::{Value, json};
+use std::sync::Arc;
+fn fixture() -> (Session, ItemId, ItemId) {
+    let mut s = Session::default();
+    let (mut p, _) = crate::demo::demo_project(&s.media);
+    let source = p.items.values().find(|i| i.name == "Bars and Tone").unwrap().id;
+    assert_eq!(p.source_streams(source), (true, true));
+    let q = p.new_sequence(
+        "Synthetic component destination",
+        SequenceSettings { width: 96, height: 64, frame_rate: FrameRate::FPS_24, ..Default::default() },
+        1,
+        2,
+        None,
+    );
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(q);
+    s.state.open_sequences = vec![q];
+    (s, q, source)
+}
+fn intent(s: &Session, item: ItemId, input: i64, output: i64, position: usize, id: &str) -> Value {
+    let q = s.active_sequence().unwrap();
+    json!({"item":item.0,"video":true,"audio":true,"videoTrack":q.video_tracks[0].id.0,"audioTrack":q.audio_tracks[0].id.0,"position":position,"sourceIn":(input*TICKS_PER_SECOND).to_string(),"sourceOut":(output*TICKS_PER_SECOND).to_string(),"durationFrames":(output-input)*24,"linkId":id})
+}
+fn clip<'a>(s: &'a Session, q: ItemId, id: u64) -> &'a filmcraft_project::TrackItem {
+    s.project.sequence(q).unwrap().find_item(ClipId(id)).unwrap().1
+}
+#[test]
+fn repeated_av_insert_uses_native_membership_carries_existing_sound_and_is_one_undo() {
+    let (mut s, q, item) = fixture();
+    let initial = s.project.clone();
+    let first = s.execute("poema.insertComponents", intent(&s, item, 1, 2, 0, "link_one")).unwrap();
+    let v = first["video"].as_u64().unwrap();
+    let a = first["audio"].as_u64().unwrap();
+    for id in [v, a] {
+        let c = clip(&s, q, id);
+        assert_eq!(
+            (c.start, c.duration, c.source_in, c.source_out()),
+            (Tick::ZERO, Tick(TICKS_PER_SECOND), Tick(TICKS_PER_SECOND), Tick(2 * TICKS_PER_SECOND))
+        );
+        assert!(c.identity.is_none());
+    }
+    s.execute("poema.setCarrier",json!({"clip":v,"identity":{"id":"c_original","handoffSpans":[{"carrier":"poema:sel_original poema:bite_original","sourceIn":TICKS_PER_SECOND.to_string(),"sourceOut":(2*TICKS_PER_SECOND).to_string()}]}})).unwrap();
+    let before = s.project.clone();
+    let state = serde_json::to_value(&s.state).unwrap();
+    let old_v = clip(&s, q, v).clone();
+    let old_a = clip(&s, q, a).clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let mut second = intent(&s, item, 3, 4, 0, "link_two");
+    second["sourceOut"] = json!((7 * TICKS_PER_SECOND / 2).to_string());
+    second["durationFrames"] = json!(12);
+    let added = s.execute("poema.insertComponents", second).unwrap();
+    let delta = Tick(TICKS_PER_SECOND / 2);
+    let mut expected_v = old_v;
+    expected_v.start += delta;
+    let mut expected_a = old_a;
+    expected_a.start += delta;
+    assert_eq!(clip(&s, q, v), &expected_v);
+    assert_eq!(clip(&s, q, a), &expected_a);
+    for key in ["video", "audio"] {
+        let c = clip(&s, q, added[key].as_u64().unwrap());
+        assert_eq!((c.start, c.duration, c.source_in, c.source_out()), (Tick::ZERO, delta, Tick(3 * TICKS_PER_SECOND), Tick(7 * TICKS_PER_SECOND / 2)));
+    }
+    let links = ComponentLinks::read(&s.project, q).unwrap().unwrap();
+    assert_eq!(links.groups.len(), 2);
+    assert_eq!(links.groups[0].id, "link_one");
+    assert_eq!(links.groups[1].id, "link_two");
+    assert_eq!(links.groups[0].members, vec![v.to_string(), a.to_string()]);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(serde_json::to_value(&s.state).unwrap(), state);
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.insertComponents");
+    assert!(events.try_recv().is_err());
+    for (id, row) in &initial.items {
+        if *id != q {
+            assert_eq!(s.project.item(*id), Some(row));
+        }
+    }
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+}
+#[test]
+fn audio_only_middle_overwrite_rewrites_only_native_geometry_and_link_intent() {
+    let (mut s, q, item) = fixture();
+    let first = s.execute("poema.insertComponents", intent(&s, item, 1, 3, 0, "link_original")).unwrap();
+    let video = first["video"].as_u64().unwrap();
+    let audio = first["audio"].as_u64().unwrap();
+    s.execute("poema.setCarrier",json!({"clip":audio,"identity":{"id":"a_original","handoffSpans":[{"carrier":"poema:sel_sound","sourceIn":TICKS_PER_SECOND.to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string()}]}})).unwrap();
+    let before = s.project.clone();
+    let original = clip(&s, q, audio).clone();
+    let track = s.project.sequence(q).unwrap().audio_tracks[0].id;
+    let result=s.execute("poema.insertComponents",json!({"item":item.0,"video":false,"audio":true,"audioTrack":track.0,"sourceIn":(4*TICKS_PER_SECOND).to_string(),"sourceOut":(9*TICKS_PER_SECOND/2).to_string(),"start":(TICKS_PER_SECOND/2).to_string(),"channels":[1]})).unwrap();
+    assert_eq!(result["overwrites"].as_array().unwrap().len(), 1);
+    let pieces = result["overwrites"][0]["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0], audio);
+    let left = clip(&s, q, audio);
+    assert_eq!(
+        (left.start, left.duration, left.source_in, left.source_out()),
+        (Tick::ZERO, Tick(TICKS_PER_SECOND / 2), Tick(TICKS_PER_SECOND), Tick(3 * TICKS_PER_SECOND / 2))
+    );
+    let right = clip(&s, q, pieces[1].as_u64().unwrap());
+    assert_eq!(
+        (right.start, right.duration, right.source_in, right.source_out()),
+        (Tick(TICKS_PER_SECOND), Tick(TICKS_PER_SECOND), Tick(2 * TICKS_PER_SECOND), Tick(3 * TICKS_PER_SECOND))
+    );
+    assert_eq!(left.identity.as_ref().unwrap().handoff_spans, original.identity.as_ref().unwrap().handoff_spans);
+    assert_eq!(right.identity.as_ref().unwrap().handoff_spans, original.identity.as_ref().unwrap().handoff_spans);
+    assert_eq!(right.identity.as_ref().unwrap().parent.as_deref(), Some("a_original"));
+    let incoming = clip(&s, q, result["audio"].as_u64().unwrap());
+    assert_eq!(incoming.link, None);
+    assert_eq!(incoming.source_channels, vec![1]);
+    assert_eq!(
+        (incoming.start, incoming.duration, incoming.source_in, incoming.source_out()),
+        (Tick(TICKS_PER_SECOND / 2), Tick(TICKS_PER_SECOND / 2), Tick(4 * TICKS_PER_SECOND), Tick(9 * TICKS_PER_SECOND / 2))
+    );
+    assert_eq!(clip(&s, q, video), before.sequence(q).unwrap().find_item(ClipId(video)).unwrap().1);
+    let link = ComponentLinks::read(&s.project, q).unwrap().unwrap().groups.remove(0);
+    assert_eq!(link.members, vec![video.to_string(), audio.to_string(), right.id.0.to_string()]);
+    assert_eq!(link.offsets[&right.id.0.to_string()], TICKS_PER_SECOND.to_string());
+    assert!(link.sync_offsets.values().all(|v| v == "0"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+#[test]
+fn named_clock_preserves_the_existing_gap_budget_and_linked_followers() {
+    let (mut s, q, item) = fixture();
+    s.execute("poema.insertComponents", intent(&s, item, 0, 1, 0, "link_one")).unwrap();
+    let old = s.execute("poema.insertComponents", intent(&s, item, 1, 2, 1, "link_two")).unwrap();
+    let v = old["video"].as_u64().unwrap();
+    let a = old["audio"].as_u64().unwrap();
+    let sequence = s.project.sequence(q).unwrap();
+    let vt = sequence.video_tracks[0].id;
+    let at = sequence.audio_tracks[0].id;
+    s.execute(
+        "timeline.move",
+        json!({"moves":[{"clip":v,"track":vt.0,"time":3*TICKS_PER_SECOND},{"clip":a,"track":at.0,"time":3*TICKS_PER_SECOND}],"linked":false,"insert":false}),
+    )
+    .unwrap();
+    let mut i = intent(&s, item, 4, 5, 1, "unused");
+    i["audio"] = json!(false);
+    i["clock"] = json!((5 * TICKS_PER_SECOND / 2).to_string());
+    let result = s.execute("poema.insertComponents", i).unwrap();
+    let added = clip(&s, q, result["video"].as_u64().unwrap());
+    assert_eq!((added.start, added.duration), (Tick(5 * TICKS_PER_SECOND / 2), Tick(TICKS_PER_SECOND)));
+    assert_eq!(clip(&s, q, v).start, Tick(4 * TICKS_PER_SECOND));
+    assert_eq!(clip(&s, q, a).start, Tick(4 * TICKS_PER_SECOND));
+}
+#[test]
+fn refused_component_suffixes_and_locked_destinations_leave_all_native_state_unchanged() {
+    let (mut s, q, item) = fixture();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    for mutation in ["sourceOut", "speedMilli", "videoTrack", "channels"] {
+        let mut i = intent(&s, item, 1, 2, 0, "link_safe");
+        match mutation {
+            "sourceOut" => i[mutation] = json!((1000 * TICKS_PER_SECOND).to_string()),
+            "speedMilli" => i[mutation] = json!(400),
+            "videoTrack" => i[mutation] = json!(u64::MAX),
+            _ => i[mutation] = json!([9]),
+        };
+        assert!(s.execute("poema.insertComponents", i).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().audio_tracks[0].locked = true;
+    let locked = s.project.clone();
+    assert!(s.execute("poema.insertComponents", intent(&s, item, 1, 2, 0, "link_locked")).is_err());
+    assert_eq!(s.project, locked);
+    assert_eq!(s.project.sequence(q).unwrap().audio_tracks[0].kind, TrackKind::Audio);
+}
+
+#[test]
+fn retimed_picture_has_no_sound_and_a_later_av_insert_preserves_it() {
+    let (mut s, q, item) = fixture();
+    let mut slow = intent(&s, item, 1, 2, 0, "unused");
+    slow["audio"] = json!(false);
+    slow["speedMilli"] = json!(500);
+    slow["durationFrames"] = json!(48);
+    let made = s.execute("poema.insertComponents", slow).unwrap();
+    assert_eq!(made["audio"], Value::Null);
+    let id = made["video"].as_u64().unwrap();
+    let before = clip(&s, q, id).clone();
+    assert_eq!(before.speed, 0.5);
+    assert_eq!(before.duration, Tick(2 * TICKS_PER_SECOND));
+    assert!(s.project.sequence(q).unwrap().audio_tracks.iter().all(|t| t.items.is_empty()));
+    let normal = s.execute("poema.insertComponents", intent(&s, item, 3, 4, 1, "link_normal")).unwrap();
+    assert_eq!(clip(&s, q, id), &before);
+    for key in ["video", "audio"] {
+        assert_eq!(clip(&s, q, normal[key].as_u64().unwrap()).start, Tick(2 * TICKS_PER_SECOND));
+    }
+}
