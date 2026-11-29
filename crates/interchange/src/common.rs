@@ -600,6 +600,7 @@ pub(crate) fn empty_sequence(settings: SequenceSettings) -> Sequence {
     Sequence {
         program_extent: None,
         program_transitions: Vec::new(),
+        audio_crossfades: Vec::new(),
         settings,
         video_tracks: Vec::new(),
         audio_tracks: Vec::new(),

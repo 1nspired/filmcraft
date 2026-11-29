@@ -292,7 +292,8 @@ fn to_sequence(s: &film::Sequence) -> Result<shared::Sequence, serde_json::Error
             || !m.offset_intents.is_empty()
             || m.lanes.keys().any(|k| matches!(k.as_str(), "volume.offset" | "pan.offset"))
     };
-    if !s.program_transitions.is_empty()
+    if !s.audio_crossfades.is_empty()
+        || !s.program_transitions.is_empty()
         || s.program_extent.is_some()
         || extended_mixer(&s.master_mixer)
         || s.all_tracks().any(|t| {

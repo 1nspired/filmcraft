@@ -14,7 +14,9 @@ mod component_links;
 pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
 mod framing;
 pub use framing::{FRAME_LAYOUT_KEY, FrameLayout, PicturePose, REFRAME_KEY, Reframe};
+mod audio_crossfades;
 mod program_extent;
+pub use audio_crossfades::{AudioCrossfade, CrossfadeSide};
 mod program_transitions;
 pub use program_transitions::ProgramTransition;
 mod sequence_history;
@@ -390,6 +392,7 @@ impl Project {
         let mut seq = Sequence {
             program_extent: None,
             program_transitions: Vec::new(),
+            audio_crossfades: Vec::new(),
             settings,
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),

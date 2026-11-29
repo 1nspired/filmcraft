@@ -229,7 +229,7 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             0 => {
                 wire.as_object_mut().unwrap().remove("poema_extension");
             }
-            1 => wire["poema_extension"]["version"] = serde_json::json!(7),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(8),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {
@@ -257,7 +257,7 @@ fn extension_v1_migrates_carriers_with_zero_mapping_without_changing_upstream_sc
     assert_eq!(loaded.history, h);
     let upgraded: Value = serde_json::from_slice(&encode_with_history(&loaded.project, None, Some(&loaded.history), false)).unwrap();
     assert_eq!(upgraded["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(upgraded["poema_extension"]["version"], 6);
+    assert_eq!(upgraded["poema_extension"]["version"], 7);
     assert_eq!(upgraded["poema_extension"]["state"], v1["poema_extension"]["state"]);
     assert_eq!(upgraded["poema_extension"]["history"], v1["poema_extension"]["history"]);
 }
@@ -289,7 +289,7 @@ fn extension_v2_preserves_exact_signed_carrier_mapping_in_live_project_and_essen
     let bytes = try_encode_with_history(&p, None, Some(&h), true).unwrap();
     let wire: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(wire["poema_extension"]["version"], 6);
+    assert_eq!(wire["poema_extension"]["version"], 7);
     assert!(wire["poema_extension"]["state"].as_array().unwrap().iter().any(|entry| entry["value"]["handoffOffset"] == "-1"));
     let loaded = decode(&bytes).unwrap();
     assert_eq!(loaded.project, p);
@@ -335,7 +335,7 @@ fn extension_v3_preserves_append_only_ruling_records_without_changing_upstream_n
     let bytes = try_encode_with_history(&p, None, Some(&history), false).unwrap();
     let wire: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(wire["poema_extension"]["version"], 6);
+    assert_eq!(wire["poema_extension"]["version"], 7);
     let loaded = decode(&bytes).unwrap();
     assert_eq!(loaded.project, p);
     assert_eq!(loaded.history, history);
@@ -399,7 +399,7 @@ fn framing_intent_requires_its_own_version_in_live_and_archive_state() {
         let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
         let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-        assert_eq!(wire["poema_extension"]["version"], 6);
+        assert_eq!(wire["poema_extension"]["version"], 7);
         let decoded = decode(&bytes).unwrap();
         assert_eq!(decoded.project, live);
         assert_eq!(decoded.history, history);

@@ -143,6 +143,8 @@ pub struct Sequence {
     pub program_extent: Option<super::ProgramExtentPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_transitions: Vec<super::ProgramTransition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_crossfades: Vec<super::AudioCrossfade>,
     pub settings: SequenceSettings,
     pub video_tracks: Vec<Track>,
     pub audio_tracks: Vec<Track>,

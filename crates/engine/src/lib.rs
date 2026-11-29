@@ -45,6 +45,9 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+mod poema_audio_crossfades;
+#[cfg(test)]
+mod poema_audio_crossfades_tests;
 mod poema_audio_fades;
 mod poema_audio_law;
 mod poema_channel_sum;
@@ -1088,6 +1091,7 @@ impl Session {
         filmcraft_project::ComponentLinks::validate_project(edited).map_err(EngineError::Other)?;
         filmcraft_project::FrameLayout::validate_project(edited).map_err(EngineError::Other)?;
         filmcraft_project::ProgramTransition::validate_project(edited).map_err(EngineError::Other)?;
+        filmcraft_project::AudioCrossfade::validate_project(edited).map_err(EngineError::Other)?;
         match edited.nest_cycle() {
             Some(id) if self.project.nest_cycle().is_none() => {
                 let name = edited.item(id).map(|i| i.name.as_str()).unwrap_or_default();
