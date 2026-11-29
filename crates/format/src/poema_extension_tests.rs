@@ -174,7 +174,7 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             0 => {
                 wire.as_object_mut().unwrap().remove("poema_extension");
             }
-            1 => wire["poema_extension"]["version"] = serde_json::json!(5),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(6),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {
@@ -202,7 +202,7 @@ fn extension_v1_migrates_carriers_with_zero_mapping_without_changing_upstream_sc
     assert_eq!(loaded.history, h);
     let upgraded: Value = serde_json::from_slice(&encode_with_history(&loaded.project, None, Some(&loaded.history), false)).unwrap();
     assert_eq!(upgraded["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(upgraded["poema_extension"]["version"], 4);
+    assert_eq!(upgraded["poema_extension"]["version"], 5);
     assert_eq!(upgraded["poema_extension"]["state"], v1["poema_extension"]["state"]);
     assert_eq!(upgraded["poema_extension"]["history"], v1["poema_extension"]["history"]);
 }
@@ -234,7 +234,7 @@ fn extension_v2_preserves_exact_signed_carrier_mapping_in_live_project_and_essen
     let bytes = try_encode_with_history(&p, None, Some(&h), true).unwrap();
     let wire: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(wire["poema_extension"]["version"], 4);
+    assert_eq!(wire["poema_extension"]["version"], 5);
     assert!(wire["poema_extension"]["state"].as_array().unwrap().iter().any(|entry| entry["value"]["handoffOffset"] == "-1"));
     let loaded = decode(&bytes).unwrap();
     assert_eq!(loaded.project, p);
@@ -280,7 +280,7 @@ fn extension_v3_preserves_append_only_ruling_records_without_changing_upstream_n
     let bytes = try_encode_with_history(&p, None, Some(&history), false).unwrap();
     let wire: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
-    assert_eq!(wire["poema_extension"]["version"], 4);
+    assert_eq!(wire["poema_extension"]["version"], 5);
     let loaded = decode(&bytes).unwrap();
     assert_eq!(loaded.project, p);
     assert_eq!(loaded.history, history);
@@ -318,4 +318,61 @@ fn v3_unrelated_ruling_words_do_not_enable_component_link_state() {
     let loaded = decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
     assert_eq!(loaded.project, p);
     assert_eq!(loaded.history, history);
+}
+
+#[test]
+fn framing_intent_requires_its_own_version_in_live_and_archive_state() {
+    let (mut framed, mut history) = fixture();
+    let q = framed.items.values().find(|i| matches!(i.kind, ItemKind::Sequence(_))).unwrap().id;
+    framed.item_mut(q).unwrap().metadata.insert(
+        filmcraft_project::FRAME_LAYOUT_KEY.into(),
+        serde_json::json!({"schema":1,"baseWidth":1920,"baseHeight":1080,"frameOverride":false}).to_string(),
+    );
+    framed.sequence_mut(q).unwrap().video_tracks[0].items[0]
+        .identity
+        .as_mut()
+        .unwrap()
+        .annotations
+        .insert(filmcraft_project::REFRAME_KEY.into(), serde_json::json!({"scale":1.333,"x":-0.25,"y":0.5}).to_string());
+    for versions in history.versions.values_mut() {
+        for v in versions.values_mut() {
+            Arc::make_mut(v).snapshot = Arc::new(framed.clone());
+        }
+    }
+    for archive_only in [false, true] {
+        let live = if archive_only { fixture().0 } else { framed.clone() };
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+        assert_eq!(wire["poema_extension"]["version"], 5);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.project, live);
+        assert_eq!(decoded.history, history);
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
+        wire["poema_extension"]["version"] = serde_json::json!(4);
+        let e = decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string();
+        assert!(e.contains("framing requires Poema extension version 5"), "{e}");
+    }
+}
+#[test]
+fn v4_opaque_framing_words_remain_ordinary_words_and_malformed_typed_intent_refuses() {
+    let (mut p, history) = fixture();
+    p.name = "poema.frameLayout.v1 is a title".into();
+    let mut wire: Value = serde_json::from_slice(&try_encode_with_history(&p, None, Some(&history), false).unwrap()).unwrap();
+    wire["poema_extension"]["version"] = serde_json::json!(4);
+    let loaded = decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    assert_eq!(loaded.project, p);
+    assert_eq!(loaded.history, history);
+    let q = p.items.values().find(|i| matches!(i.kind, ItemKind::Sequence(_))).unwrap().id;
+    p.item_mut(q).unwrap().metadata.insert(
+        filmcraft_project::FRAME_LAYOUT_KEY.into(),
+        serde_json::json!({"schema":1,"baseWidth":1920,"baseHeight":1080,"frameOverride":false}).to_string(),
+    );
+    p.sequence_mut(q).unwrap().video_tracks[0].items[0]
+        .identity
+        .as_mut()
+        .unwrap()
+        .annotations
+        .insert(filmcraft_project::REFRAME_KEY.into(), serde_json::json!({"scale":9,"x":0,"y":0}).to_string());
+    assert!(try_encode_with_history(&p, None, None, false).is_err());
 }

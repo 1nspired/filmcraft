@@ -4,7 +4,7 @@ The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revis
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 4 retains versions 1–3’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+Extension version 5 retains versions 1–4’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
@@ -55,3 +55,30 @@ would lose the checked intent refuse before project installation. Those tools
 need their own preservation proof before they can edit a canonical group.
 Explicit component link/unlink commands are available to human and agent
 command clients. Nonempty legacy link import is still separately refused.
+
+
+## Picture framing (extension v5)
+
+Version5 stores bounded native `poema.frameLayout.v1` sequence intent and
+`poema.reframe.v1` clip-identity annotations. Sequence dimensions and ordinary
+Motion intrinsics supply the rendered canvas, crop, pan and scale. The native
+framing commands change these together through Session clone/check/Undo;
+metadata retains inactive-axis intent for a later format change. Poema checks
+physical Motion against that intent before projecting its narrower framing
+vocabulary. A custom human Motion remains native state and is not silently
+replaced with stored intent; an unrepresentable Poema read/edit refuses.
+
+Visible pan/zoom uses continuous native geometry. Legacy FFmpeg crop dimensions
+round to even pixels; its exports remain unchanged. New framing is proved
+against the intended source window and reports legacy differences separately.
+The format dependency enables serde_json float_roundtrip so computed Motion
+coordinates survive a file exactly, without quantizing the native transform.
+No new dependency, upstream schema change or craft-libs fork is introduced.
+
+Older extension versions without this feature still load. New framing state
+mislabeled as v1–v4 refuses in current or immutable archived graphs. Detection
+uses only typed metadata/identity addresses, never opaque ruling words. The
+mandatory discriminator and v5 requirement prevent older readers losing intent.
+Legacy reframe imports and unproved mixed geometry/format workflows stay gated
+until their own complete proofs. Files, raw Motion and history remain native;
+there is no Node pose cache or fallback writer.

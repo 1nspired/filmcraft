@@ -62,7 +62,7 @@ fn component_links_keep_request_order_exact_offsets_geometry_carriers_and_one_un
     let loaded = filmcraft_format::decode(&bytes).unwrap();
     assert_eq!(loaded.project, *after);
     let wire: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(wire["poema_extension"]["version"], 4);
+    assert_eq!(wire["poema_extension"]["version"], 5);
     for version in [1, 2, 3] {
         let mut bad = wire.clone();
         bad["poema_extension"]["version"] = json!(version);
