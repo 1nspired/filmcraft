@@ -282,5 +282,7 @@ pub(crate) fn render(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn summary(s: &Session) -> Result<Value> {
     let bytes = serde_json::to_vec(&s.sequence_history).map_err(|e| bad(CMD, e.to_string()))?;
     let versions:Vec<_>=s.sequence_history.versions.values().flat_map(|v|v.values()).map(|v|json!({"projectId":v.project_id,"sequenceId":v.sequence_id,"sequence":v.native_sequence.0.to_string(),"version":v.version,"signature":v.signature})).collect();
-    Ok(json!({"schema":1,"sha256":format!("{:x}",Sha256::digest(bytes)),"floors":s.sequence_history.floors,"versions":versions}))
+    Ok(
+        json!({"schema":1,"sha256":format!("{:x}",Sha256::digest(bytes)),"floors":s.sequence_history.floors,"versions":versions,"follows":s.sequence_history.follow_records}),
+    )
 }

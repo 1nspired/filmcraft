@@ -490,6 +490,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"token":str,"sequence":id,"operations":[{"command":str,"params":object}],"label":str?}"#,
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)
         },
+        CommandSpec {
+            params: r#"{"token":str,"scopes":[{"sequence":id,"operations":[{"command":str,"params":object}]}],"followAppends":[{"sequence":id,"entries":[boundedFollowRecord]}]?,"label":str?}"#,
+            ..spec("agent.previewProject", "Preview atomic scoped ruling follow", crate::agent_preview::preview_project, false)
+        },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
         spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
