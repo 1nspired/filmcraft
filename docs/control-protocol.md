@@ -284,8 +284,8 @@ layout unchanged. Pointer gestures dispatch through this same catalog command.
 
 `poema.setSyncOffset {clip, offset}` sets an audio component's absolute canonical
 sync offset (`offset` is signed decimal ticks at saved microsecond precision),
-within ±240 sequence frames. It resolves picture + baseline + offset, clamps at
-zero and carves same-track sound neighbours through the native component edit
+within ±240 sequence frames. It resolves picture + baseline + offset, retains
+signed record starts and carves same-track sound neighbours through the native component edit
 engine. Source ranges, relationship intent and surviving carriers are retained.
 The bounded receipt names the affected native pieces; policy/carrier annotations
 are attached in the guarded host batch. The command clones/checks and journals

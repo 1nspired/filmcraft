@@ -29,7 +29,7 @@ fn clip(s: &Session, q: ItemId, id: u64) -> &filmcraft_project::TrackItem {
     s.project.sequence(q).unwrap().find_item(ClipId(id)).unwrap().1
 }
 #[test]
-fn sync_offset_is_absolute_after_clamping_and_preserves_source_relationship_undo_and_journal() {
+fn sync_offset_is_signed_and_absolute_and_preserves_source_relationship_undo_and_journal() {
     let (mut s, q, item) = fixture();
     let added = s.execute("poema.insertComponents", intent(&s, item, 1, 3, 0, "link_sync")).unwrap();
     let v = added["video"].as_u64().unwrap();
@@ -41,7 +41,7 @@ fn sync_offset_is_absolute_after_clamping_and_preserves_source_relationship_undo
     for seconds in [-2, -1, 1] {
         let result = s.execute("poema.setSyncOffset", json!({"clip":a,"offset":(seconds*TICKS_PER_SECOND).to_string()})).unwrap();
         let mut expected = original.clone();
-        expected.start = Tick(seconds.max(0) * TICKS_PER_SECOND);
+        expected.start = Tick(seconds * TICKS_PER_SECOND);
         assert_eq!(clip(&s, q, a), &expected);
         assert_eq!(clip(&s, q, v), before.sequence(q).unwrap().find_item(ClipId(v)).unwrap().1);
         assert_eq!(result["overwrites"], json!([]));

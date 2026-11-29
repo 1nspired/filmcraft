@@ -198,7 +198,7 @@ struct SyncOffset {
     offset: String,
 }
 /// Change relationship intent, then address the sound from its picture and
-/// baseline, never by adding a delta to an already-clamped audio position.
+/// baseline, never by adding a delta to its previous audio position.
 pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
     const SYNC: &str = "poema.setSyncOffset";
     const MICRO: i64 = 254016;
@@ -235,13 +235,13 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
             .ok_or_else(|| bad(SYNC, "linked picture missing"))?;
         let baseline = link_tick(group.offsets.get(&key).ok_or_else(|| bad(SYNC, "canonical baseline missing"))?).map_err(|e| bad(SYNC, e))?;
         group.sync_offsets.insert(key, offset.0.to_string());
-        let start = saved_offset((i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0)).max(0))?;
+        let start = saved_offset(i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0))?;
         let start = Tick(start.parse().map_err(|_| bad(SYNC, "linked start outside native range"))?);
         let target = q.track_mut(track).ok_or_else(|| bad(SYNC, "audio track missing"))?;
         let index = target.items.iter().position(|c| c.id == clip).ok_or_else(|| bad(SYNC, "audio component missing"))?;
         let mut moving = target.items.remove(index);
         let before = moving.start;
-        let end = plus(start, moving.duration)?;
+        let end = Tick(start.0.checked_add(moving.duration.0).filter(|n| (Tick::MIN.0..=Tick::MAX.0).contains(n)).ok_or_else(|| bad(SYNC, "linked end outside native range"))?);
         let mut next = p.next_id;
         let overwritten = overwrite(&mut q, &mut links, track, start, end, &mut next)?;
         moving.start = start;
