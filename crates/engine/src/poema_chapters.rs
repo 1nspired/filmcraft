@@ -282,6 +282,9 @@ pub(crate) fn edit(s: &mut Session, params: &Value) -> Result<Value> {
         }
         let prior = q.markers.clone();
         let m = q.markers.iter_mut().find(|m| m.id.0 == r.marker).ok_or_else(|| bad(CMD, "no such chapter marker"))?;
+        if state.markers[&r.marker.to_string()].basis != m.start.0.to_string() {
+            return Err(bad(CMD, "chapter evidence basis moved outside its proved command; inspect the owning Session"));
+        }
         let moved = r.at.is_some_and(|v| (v - m.start.seconds()).abs() > 0.0005);
         if let Some(time) = time {
             m.start = time;
@@ -449,5 +452,27 @@ mod tests {
             }
         }
         assert_eq!(alias(&s, q).props["audit_history"].as_array().unwrap().len(), 10);
+    }
+    #[test]
+    fn chapter_stale_basis_cannot_be_blessed_by_a_public_rename() {
+        let (mut s, q) = fixture();
+        let id = imported(&mut s, q);
+        // A foreign/older native writer can retain the generic evidence table
+        // while moving its ordinary marker. It must not become verified again.
+        s.edit("Fixture foreign marker move", |p, _| {
+            p.sequence_mut(q).unwrap().markers[0].start = Tick(TICKS_PER_SECOND / 2);
+            Ok(())
+        })
+        .unwrap();
+        let before = s.project.clone();
+        let undo = s.history.undo.len();
+        assert!(s.execute("poema.editChapterMarker", json!({"marker":id,"name":"A rename is not verification","updated":"2026-11-29T20:00:01.000Z"})).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), undo);
+        s.execute("markers.edit", json!({"marker":id,"name":"Native editor repairs evidence"})).unwrap();
+        let a = alias(&s, q);
+        assert!(!a.props.contains_key("cue_evidence"));
+        assert_eq!(a.props["verification"]["status"], "human_placed_unverified");
+        assert_eq!(a.basis, (TICKS_PER_SECOND / 2).to_string());
     }
 }
