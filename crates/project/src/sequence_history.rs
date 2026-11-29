@@ -10,6 +10,13 @@ pub const MAX_EDITORIAL_VERSION: u64 = (1u64 << 53) - 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AssemblyAudit {
+    pub version: u64,
+    pub file: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SequenceVersion {
     pub project_id: String,
     pub sequence_id: String,
@@ -30,6 +37,10 @@ pub struct SequenceHistory {
     /// native engine appends records; no client may replace the current cut.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub follow_records: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Project-level assembly receipt, deliberately outside cut Undo. The
+    /// immutable version graph remains the authority for its proposed picture.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assembly_audits: BTreeMap<String, AssemblyAudit>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -44,10 +55,16 @@ impl SequenceHistory {
         Ok(format!("{project_id}|{sequence_id}"))
     }
     fn namespaces(&self) -> usize {
-        self.floors.keys().chain(self.versions.keys()).chain(self.follow_records.keys()).collect::<std::collections::BTreeSet<_>>().len()
+        self.floors
+            .keys()
+            .chain(self.versions.keys())
+            .chain(self.follow_records.keys())
+            .chain(self.assembly_audits.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
     }
     pub fn is_empty(&self) -> bool {
-        self.floors.is_empty() && self.versions.is_empty() && self.follow_records.is_empty()
+        self.floors.is_empty() && self.versions.is_empty() && self.follow_records.is_empty() && self.assembly_audits.is_empty()
     }
     pub fn high_water(&self, key: &str, current: u64) -> u64 {
         current.max(self.floors.get(key).copied().unwrap_or(0)).max(self.versions.get(key).and_then(|v| v.last_key_value()).map(|(v, _)| *v).unwrap_or(0))
@@ -62,6 +79,7 @@ impl SequenceHistory {
             || (!self.floors.contains_key(&key)
                 && !self.versions.contains_key(&key)
                 && !self.follow_records.contains_key(&key)
+                && !self.assembly_audits.contains_key(&key)
                 && self.namespaces() >= MAX_HISTORY_KEYS)
         {
             return Err("native version floor capacity exceeded".into());
@@ -78,6 +96,7 @@ impl SequenceHistory {
         if !self.versions.contains_key(&key)
             && !self.floors.contains_key(&key)
             && !self.follow_records.contains_key(&key)
+            && !self.assembly_audits.contains_key(&key)
             && self.namespaces() >= MAX_HISTORY_KEYS
         {
             return Err("native version namespace capacity exceeded".into());
@@ -117,6 +136,7 @@ impl SequenceHistory {
             || self.floors.len() > MAX_HISTORY_KEYS
             || self.versions.len() > MAX_HISTORY_KEYS
             || self.follow_records.len() > MAX_HISTORY_KEYS
+            || self.assembly_audits.len() > MAX_HISTORY_KEYS
             || self.versions.values().map(|v| v.len()).sum::<usize>() > MAX_SEQUENCE_VERSIONS
         {
             return Err("native history namespace bound exceeded".into());
@@ -133,6 +153,16 @@ impl SequenceHistory {
                 return Err("invalid native follow namespace".into());
             }
             Self::validate_follow_entries(entries)?;
+        }
+        for (key, audit) in &self.assembly_audits {
+            let (project, sequence) = key.split_once('|').ok_or("invalid native assembly namespace")?;
+            if Self::key(project, sequence)? != *key
+                || audit.version > MAX_EDITORIAL_VERSION
+                || audit.file != format!("assembly_{sequence}_v{}.json", audit.version)
+                || self.versions.get(key).is_none_or(|versions| !versions.contains_key(&audit.version))
+            {
+                return Err("invalid or unarchived native assembly audit".into());
+            }
         }
         for (key, versions) in &self.versions {
             if versions.len() > MAX_SEQUENCE_VERSIONS {
