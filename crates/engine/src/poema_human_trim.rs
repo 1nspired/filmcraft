@@ -66,6 +66,7 @@ mod tests {
                     parent: Some("original_parent".into()),
                     protection: None,
                     annotations: BTreeMap::from([("editorial".into(), "retain all fields".into())]),
+                    handoff_offset: filmcraft_time::Tick::ZERO,
                     handoff_spans: vec![HandoffSpan {
                         carrier: format!("poema:sel_{} poema:bite_{}", clip.id.0, clip.id.0),
                         source_in: clip.source_in,

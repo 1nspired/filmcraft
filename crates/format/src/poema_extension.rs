@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -21,6 +21,32 @@ struct Extension {
     state: Vec<Entry>,
     #[serde(default)]
     history: SequenceHistory,
+}
+fn has_carrier_mapping(value: &Value, depth: usize) -> Result<bool, FormatError> {
+    if depth > MAX_DEPTH {
+        return Err(error("Poema extension exceeds structural bounds"));
+    }
+    match value {
+        Value::Object(obj) => {
+            if obj.get("id").is_some_and(Value::is_string) && obj.contains_key("handoffOffset") {
+                return Ok(true);
+            }
+            for child in obj.values() {
+                if has_carrier_mapping(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                if has_carrier_mapping(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
@@ -132,8 +158,13 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
     let mut history = SequenceHistory::default();
     let mut required_state = Vec::new();
     if let Some(raw) = envelope.as_object_mut().and_then(|o| o.remove("poema_extension")) {
+        // v1 had no carrier-clock mapping. Its migration is the model's explicit
+        // zero default; a mislabeled v2 field must never be accepted as v1.
+        if raw.get("version").and_then(Value::as_u64) == Some(1) && has_carrier_mapping(&raw, 0)? {
+            return Err(error("Poema extension v1 cannot carry source-replacement offsets; version 2 is required"));
+        }
         let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
-        if extension.version != VERSION {
+        if !(1..=VERSION).contains(&extension.version) {
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
         }
         restore(envelope.get_mut("project").ok_or_else(|| error("project missing"))?, &extension.state)?;

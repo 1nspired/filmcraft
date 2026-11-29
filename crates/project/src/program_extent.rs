@@ -68,6 +68,7 @@ mod tests {
             parent: None,
             protection: Some("harness".into()),
             annotations: BTreeMap::new(),
+            handoff_offset: filmcraft_time::Tick::ZERO,
             handoff_spans: Vec::new(),
         }));
     }
