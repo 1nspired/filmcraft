@@ -222,6 +222,7 @@ pub(crate) fn hold_current(s: &mut Session, p: &Value) -> Result<Value> {
     if current.version != r.version || r.standing_version >= current.version {
         return Err(bad(CMD, "hold needs the reviewed current version and an older immutable standing version"));
     }
+    s.project.sequence(id).ok_or_else(|| bad(CMD, "current sequence missing"))?.check().map_err(crate::EngineError::Other)?;
     let props = receipt(p)?;
     let key = SequenceHistory::key(&current.project, &current.alias).map_err(|e| bad(CMD, e))?;
     let standing = s
@@ -251,6 +252,7 @@ pub(crate) fn hold_current(s: &mut Session, p: &Value) -> Result<Value> {
     retain(&mut history, s.project.clone(), &current)?;
     let mut live = (*s.project).clone();
     live.items.insert(id, prior.clone());
+    live.sequence(id).ok_or_else(|| bad(CMD, "standing sequence missing"))?.check().map_err(crate::EngineError::Other)?;
     let held = Pending { version: current.version, base: signature(&live, id)?, props };
     live.item_mut(id)
         .ok_or_else(|| bad(CMD, "standing sequence disappeared"))?

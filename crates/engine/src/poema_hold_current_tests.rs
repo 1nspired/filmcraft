@@ -150,3 +150,38 @@ fn holding_an_inactive_current_version_preserves_the_foreground_and_unrelated_se
     assert_eq!(s.project.sequence(other), Some(&before));
     assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), state);
 }
+
+#[test]
+fn a_bounds_safe_older_archive_with_unowned_overlap_is_not_restored_as_a_new_edit() {
+    let (mut s, q, _, _) = fixture();
+    let (old, old_q) = crate::demo::demo_project(&s.media);
+    let ids: Vec<_> = old.sequence(old_q).unwrap().video_tracks.iter().flat_map(|t| t.items.iter().map(|c| c.id)).take(2).collect();
+    assert_eq!(ids.len(), 2);
+    let mut damaged = (*s.sequence_history.versions["p_current|q_current"][&0].snapshot).clone();
+    let mut a = s.project.sequence(q).unwrap().video_tracks[0].items[0].clone();
+    a.id = ids[0];
+    let mut b = a.clone();
+    b.id = ids[1];
+    damaged.sequence_mut(q).unwrap().video_tracks[0].items = vec![a, b];
+    assert!(damaged.sequence(q).unwrap().check_bounds().is_ok());
+    assert!(damaged.sequence(q).unwrap().check().is_err());
+    // This explicitly represents a file from an older build: the compatibility
+    // reader accepts bounded structural mistakes, but a new edit must check them.
+    let row = Arc::make_mut(Arc::make_mut(&mut s.sequence_history).versions.get_mut("p_current|q_current").unwrap().get_mut(&0).unwrap());
+    row.signature = crate::poema_versions::signature(&damaged, q).unwrap();
+    row.snapshot = Arc::new(damaged);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    let loaded = filmcraft_format::decode(&bytes).unwrap();
+    s.project = Arc::new(loaded.project);
+    s.sequence_history = Arc::new(loaded.history);
+    let p = request(&mut s, q);
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    assert!(s.execute("agent.holdCurrent", p).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+}
