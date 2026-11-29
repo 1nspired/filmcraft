@@ -125,6 +125,25 @@ fn sync_offset_overwrites_neighbours_natively_and_preserves_surviving_carriers()
     }
 }
 #[test]
+fn sync_offset_settles_saved_precision_near_frames_but_retains_off_grid_sound() {
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_59_94] {
+        let (mut s, q, item) = fixture();
+        let added = s.execute("poema.insertComponents", intent(&s, item, 0, 1, 0, "link_sync")).unwrap();
+        let a = added["audio"].as_u64().unwrap();
+        Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().settings.frame_rate = rate;
+        for sign in [-1, 1] {
+            let edge = rate.tick_of(sign);
+            let requested = (edge.0 as f64 / 254016.0).round() as i64 * 254016;
+            s.execute("poema.setSyncOffset", json!({"clip":a,"offset":requested.to_string()})).unwrap();
+            assert_eq!(clip(&s, q, a).start, edge);
+            assert_eq!(ComponentLinks::read(&s.project, q).unwrap().unwrap().groups[0].sync_offsets[&a.to_string()], requested.to_string());
+        }
+        let off_grid = 123456 * 254016;
+        s.execute("poema.setSyncOffset", json!({"clip":a,"offset":off_grid.to_string()})).unwrap();
+        assert_eq!(clip(&s, q, a).start, Tick(off_grid));
+    }
+}
+#[test]
 fn repeated_av_insert_uses_native_membership_carries_existing_sound_and_is_one_undo() {
     let (mut s, q, item) = fixture();
     let initial = s.project.clone();

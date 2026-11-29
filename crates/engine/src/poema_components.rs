@@ -235,8 +235,14 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
             .ok_or_else(|| bad(SYNC, "linked picture missing"))?;
         let baseline = link_tick(group.offsets.get(&key).ok_or_else(|| bad(SYNC, "canonical baseline missing"))?).map_err(|e| bad(SYNC, e))?;
         group.sync_offsets.insert(key, offset.0.to_string());
-        let start = saved_offset(i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0))?;
-        let start = Tick(start.parse().map_err(|_| bad(SYNC, "linked start outside native range"))?);
+        let value = i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0);
+        // Poema settleSeconds: within one microsecond use the exact record
+        // frame, otherwise retain saved six-decimal sound timing. Intent stays
+        // the requested microsecond value, independently of physical placement.
+        let unit = i128::from(q.settings.frame_rate.tick_of(1).0);
+        let edge = (2 * value + unit).div_euclid(2 * unit) * unit;
+        let settled = if (value - edge).abs() < i128::from(MICRO) { edge.to_string() } else { saved_offset(value)? };
+        let start = Tick(settled.parse::<i64>().ok().filter(|n| (Tick::MIN.0..=Tick::MAX.0).contains(n)).ok_or_else(|| bad(SYNC, "linked start outside native range"))?);
         let target = q.track_mut(track).ok_or_else(|| bad(SYNC, "audio track missing"))?;
         let index = target.items.iter().position(|c| c.id == clip).ok_or_else(|| bad(SYNC, "audio component missing"))?;
         let mut moving = target.items.remove(index);
