@@ -160,7 +160,7 @@ exact binary64 rational; the raw request determines the existing half-millisecon
 evidence-invalidation threshold before that rounding. Endpoint rounding may
 place a marker slightly beyond the program, as the unchanged Poema route does.
 
-The bounded profile refuses range/kind/URL changes to managed chapter markers,
+The bounded profile refuses range/kind/URL/author changes to managed chapter markers,
 unknown identities, oversized evidence and unsupported field shapes. Complete
 public-host, readBack and synthetic render qualification is a separate gate;
 these primitives do not enable a real film or general compound marker edits.

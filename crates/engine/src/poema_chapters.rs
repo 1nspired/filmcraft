@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const KEY: &str = "poema.chapterMarkers.v1";
 const CMD: &str = "poema.importChapterMarkers";
-const NATIVE: [&str; 5] = ["id", "at", "name", "note", "color"];
+const NATIVE: [&str; 11] = ["id", "at", "name", "note", "color", "start", "end", "duration", "duration_s", "url", "author"];
 pub(crate) fn timestamp() -> Result<String> {
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_err(|e| bad(CMD, e.to_string()))?;
     let seconds = i64::try_from(now.as_secs()).map_err(|_| bad(CMD, "clock exceeds UTC range"))?;
@@ -65,6 +65,7 @@ fn check_alias(a: &Alias) -> Result<()> {
         || a.fields.iter().collect::<BTreeSet<_>>().len() != a.fields.len()
         || !["id", "at"].iter().all(|k| a.fields.iter().any(|f| f == k))
         || a.props.keys().any(|k| NATIVE.contains(&k.as_str()))
+        || a.fields.iter().any(|k| NATIVE[5..].contains(&k.as_str()))
         || a.props.get("audit_history").is_some_and(|v| !v.is_array())
     {
         return Err(bad(CMD, "invalid chapter identity, field presence or evidence"));
@@ -180,8 +181,8 @@ pub(crate) fn human_edit(p: &mut Project, owner: ItemId, prior: &[Marker], edit:
                 .iter_mut()
                 .find(|m| m.id == old.id)
                 .ok_or_else(|| bad(CMD, "marker disappeared"))?;
-            if m.kind != MarkerKind::Chapter || m.duration != Tick::ZERO || !m.url.is_empty() {
-                return Err(bad(CMD, "managed chapter kind, range and URL changes need their own proof"));
+            if m.kind != MarkerKind::Chapter || m.duration != Tick::ZERO || !m.url.is_empty() || !m.author.is_empty() {
+                return Err(bad(CMD, "managed chapter kind, range, URL and author changes need their own proof"));
             }
             let moved = moved_intent.unwrap_or((m.start.seconds() - tick(&a.basis)?.seconds()).abs() > 0.0005);
             if moved {
@@ -402,7 +403,12 @@ mod tests {
         let id = imported(&mut s, q);
         let before = s.project.clone();
         let undo = s.history.undo.len();
-        for p in [json!({"marker":id,"kind":"comment"}), json!({"marker":id,"durationFrames":2}), json!({"marker":id,"url":"https://example.com"})] {
+        for p in [
+            json!({"marker":id,"kind":"comment"}),
+            json!({"marker":id,"durationFrames":2}),
+            json!({"marker":id,"url":"https://example.com"}),
+            json!({"marker":id,"author":"A synthetic editor"}),
+        ] {
             assert!(s.execute("markers.edit", p).is_err());
             assert_eq!(s.project, before);
             assert_eq!(s.history.undo.len(), undo);
