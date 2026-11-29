@@ -39,10 +39,15 @@ pub(crate) fn carry(clip: &mut TrackItem, source_in: Tick, rate: Option<FrameRat
     identity.offset_carrier(Tick(delta)).map_err(|e| bad(CMD, e))?;
     if identity.annotations.contains_key("poema.snapshotClock.v1") {
         let rate = rate.ok_or_else(|| bad(CMD, "replacement source clock unavailable"))?;
-        identity.annotations.insert("poema.snapshotClock.v1".into(), json!({"schema":1,"num":rate.num,"den":rate.den}).to_string());
+        let clock = json!({"schema":1,"num":rate.num,"den":rate.den});
+        let prior: Value = serde_json::from_str(&identity.annotations["poema.snapshotClock.v1"]).map_err(|_| bad(CMD, "invalid source clock"))?;
+        if prior != clock {
+            identity.annotations.insert("poema.snapshotClock.v1".into(), clock.to_string());
+        }
     }
     let Some(raw) = identity.annotations.get(EDITORIAL) else { return Ok(false) };
     let mut editorial: Value = serde_json::from_str(raw).map_err(|_| bad(CMD, "invalid editorial annotation"))?;
+    let original = editorial.clone();
     if editorial["schema"] != 1 {
         return Err(bad(CMD, "unknown editorial annotation"));
     }
@@ -74,7 +79,9 @@ pub(crate) fn carry(clip: &mut TrackItem, source_in: Tick, rate: Option<FrameRat
         props.insert("author".into(), json!("human"));
         identity.protection = Some("human".into());
     }
-    identity.annotations.insert(EDITORIAL.into(), editorial.to_string());
+    if editorial != original {
+        identity.annotations.insert(EDITORIAL.into(), editorial.to_string());
+    }
     Ok(keep_name)
 }
 /// Adopt only aliases already registered in this Poema project's native catalog.
@@ -349,6 +356,19 @@ mod tests {
                 assert_eq!(s.history.undo.len(), depth);
             }
         }
+    }
+    #[test]
+    fn unchanged_carrier_preserves_annotation_bytes_and_does_not_invent_an_edit() {
+        let (mut s, _, _) = fixture(false);
+        let sequence = s.state.active_sequence.unwrap();
+        let clip = &mut Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().video_tracks[0].items[0];
+        let identity = clip.identity.as_mut().unwrap();
+        identity.annotations.insert("poema.snapshotClock.v1".into(), "{\"schema\":1,\"num\":24,\"den\":1}".into());
+        identity.annotations.insert(EDITORIAL.into(), "{\"schema\":1,\"fields\":[\"name\",\"transcript_span\",\"rationale\",\"author\"],\"props\":{\"author\":\"agent\",\"rationale\":null,\"transcript_span\":null}}".into());
+        let prior = clip.identity.clone();
+        let source = clip.source_in;
+        carry(clip, source, Some(FrameRate::FPS_24), false, true).unwrap();
+        assert_eq!(clip.identity, prior);
     }
     #[test]
     fn source_frame_residue_stays_exact_without_changing_record_duration_or_speed() {
