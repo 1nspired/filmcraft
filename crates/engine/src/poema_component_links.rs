@@ -1,0 +1,173 @@
+//! Explicit, idempotent canonical link commands. The engine owns membership and
+//! its synchronization intent in one clone-and-check / Undo transaction.
+use crate::{Result, Session, commands::bad};
+use filmcraft_project::{COMPONENT_LINKS_KEY, ClipId, ComponentLink, ComponentLinks, ItemId, TrackKind, link_address, link_tick};
+use filmcraft_time::Tick;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+const CMD: &str = "poema.linkComponents";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinkIntent {
+    clips: Vec<u64>,
+    id: Option<String>,
+    provenance: Value,
+    sync_offsets: BTreeMap<String, String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnlinkIntent {
+    clips: Vec<u64>,
+}
+fn unique(values: Vec<u64>) -> Result<Vec<u64>> {
+    if values.len() > 256 {
+        return Err(bad(CMD, "component list exceeds 256"));
+    }
+    let mut seen = BTreeSet::new();
+    Ok(values.into_iter().filter(|v| seen.insert(*v)).collect())
+}
+fn state(p: &filmcraft_project::Project, seq: ItemId) -> Result<ComponentLinks> {
+    let state = ComponentLinks::read(p, seq).map_err(|e| bad(CMD, e))?.unwrap_or(ComponentLinks { schema: 1, groups: vec![] });
+    // Do not silently adopt existing unproved physical links.
+    state.check(p.sequence(seq).ok_or(crate::EngineError::NoSequence)?).map_err(|e| bad(CMD, e))?;
+    Ok(state)
+}
+fn store(p: &mut filmcraft_project::Project, seq: ItemId, state: &ComponentLinks) -> Result<()> {
+    let raw = serde_json::to_string(state).map_err(|e| bad(CMD, e.to_string()))?;
+    if raw.len() > 65536 {
+        return Err(bad(CMD, "canonical link state exceeds 64 KiB"));
+    }
+    state.check(p.sequence(seq).ok_or(crate::EngineError::NoSequence)?).map_err(|e| bad(CMD, e))?;
+    p.item_mut(seq).ok_or(crate::EngineError::NoSequence)?.metadata.insert(COMPONENT_LINKS_KEY.into(), raw);
+    Ok(())
+}
+fn saved_precision(tick: i128) -> Result<String> {
+    // One microsecond is exact in FilmCraft's clock. Round each signed baseline,
+    // never record or source geometry. Saved-precision host parity is checked
+    // independently before publication.
+    const MICRO: i128 = 254016;
+    let rounded = if tick < 0 { -((-tick + MICRO / 2) / MICRO) * MICRO } else { ((tick + MICRO / 2) / MICRO) * MICRO };
+    let value = i64::try_from(rounded).map_err(|_| bad(CMD, "link offset overflow"))?;
+    if value.unsigned_abs() > Tick::MAX.0 as u64 {
+        return Err(bad(CMD, "link offset exceeds native range"));
+    }
+    Ok(value.to_string())
+}
+pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {
+    let intent: LinkIntent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let clips = unique(intent.clips)?;
+    if clips.len() < 2 {
+        return Err(bad(CMD, "need at least two components"));
+    }
+    let seq = s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?;
+    s.edit("Link components", move |p, _| {
+        let mut state = state(p, seq)?;
+        let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+        let mut groups = vec![];
+        for id in &clips {
+            let (tid, c) = q.find_item(ClipId(*id)).ok_or_else(|| bad(CMD, "unknown component"))?;
+            if q.track(tid).is_none_or(|t| t.locked) {
+                return Err(bad(CMD, "component track is locked"));
+            }
+            if let Some(link) = c.link {
+                let index = state.groups.iter().position(|g| g.native == link.to_string()).ok_or_else(|| bad(CMD, "missing canonical link intent"))?;
+                if !groups.contains(&index) {
+                    groups.push(index);
+                }
+            }
+        }
+        let mut members = vec![];
+        for index in &groups {
+            for id in &state.groups[*index].members {
+                let id = link_address(id).map_err(|e| bad(CMD, e))?;
+                if !members.contains(&id) {
+                    members.push(id);
+                }
+            }
+        }
+        for id in &clips {
+            if !members.contains(id) {
+                members.push(*id);
+            }
+        }
+        let mut video = None;
+        for id in &members {
+            let (tid, c) = q.find_item(ClipId(*id)).ok_or_else(|| bad(CMD, "missing linked component"))?;
+            let track = q.track(tid).ok_or_else(|| bad(CMD, "missing track"))?;
+            if track.kind == TrackKind::Video && video.replace(c.start).is_some() {
+                return Err(bad(CMD, "canonical link requires one picture"));
+            }
+        }
+        let start = video.ok_or_else(|| bad(CMD, "canonical link requires one picture"))?;
+        let mut offsets = BTreeMap::new();
+        let mut sync = BTreeMap::new();
+        for id in &members {
+            let key = id.to_string();
+            let (tid, c) = q.find_item(ClipId(*id)).ok_or_else(|| bad(CMD, "missing component"))?;
+            let audio = q.track(tid).is_some_and(|t| t.kind == TrackKind::Audio);
+            let shift = if audio {
+                link_tick(intent.sync_offsets.get(&key).ok_or_else(|| bad(CMD, "audio sync intent missing"))?).map_err(|e| bad(CMD, e))?
+            } else {
+                Tick::ZERO
+            };
+            offsets.insert(key.clone(), if audio { saved_precision(i128::from(c.start.0) - i128::from(start.0) - i128::from(shift.0))? } else { "0".into() });
+            sync.insert(key, shift.0.to_string());
+        }
+        let alias = intent.id.or_else(|| groups.first().map(|i| state.groups[*i].id.clone()));
+        let native = if let Some(index) = groups.first() { link_address(&state.groups[*index].native).map_err(|e| bad(CMD, e))? } else { p.alloc_id() };
+        let group = ComponentLink {
+            native: native.to_string(),
+            id: alias.unwrap_or_else(|| format!("native-link-{native}")),
+            members: members.iter().map(u64::to_string).collect(),
+            offsets,
+            sync_offsets: sync,
+            provenance: intent.provenance,
+        };
+        let old: BTreeSet<_> = groups.iter().map(|i| state.groups[*i].native.clone()).collect();
+        state.groups.retain(|g| !old.contains(&g.native));
+        state.groups.push(group.clone());
+        let q = p.sequence_mut(seq).ok_or(crate::EngineError::NoSequence)?;
+        for id in &members {
+            q.find_item_mut(ClipId(*id)).ok_or_else(|| bad(CMD, "component disappeared"))?.1.link = Some(native);
+        }
+        store(p, seq, &state)?;
+        Ok(json!({"link":native,"id":group.id,"members":members}))
+    })
+}
+pub(crate) fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
+    let intent: UnlinkIntent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let clips = unique(intent.clips)?;
+    let seq = s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?;
+    let prior = state(&s.project, seq)?;
+    if !clips.iter().any(|id| prior.groups.iter().any(|g| g.members.contains(&id.to_string()))) {
+        return Ok(json!({"changed":[]}));
+    }
+    s.edit("Unlink components", move |p, _| {
+        let mut state = state(p, seq)?;
+        let mut changed = vec![];
+        for id in clips {
+            let key = id.to_string();
+            let Some(index) = state.groups.iter().position(|g| g.members.contains(&key)) else { continue };
+            let group = &mut state.groups[index];
+            let q = p.sequence_mut(seq).ok_or(crate::EngineError::NoSequence)?;
+            let (track, _) = q.find_item(ClipId(id)).ok_or_else(|| bad(CMD, "missing component"))?;
+            if q.track(track).is_none_or(|t| t.locked) {
+                return Err(bad(CMD, "component track is locked"));
+            }
+            q.find_item_mut(ClipId(id)).ok_or_else(|| bad(CMD, "missing component"))?.1.link = None;
+            changed.push(id);
+            group.members.retain(|m| m != &key);
+            group.offsets.remove(&key);
+            group.sync_offsets.remove(&key);
+            if group.members.len() < 2 {
+                for member in &group.members {
+                    q.find_item_mut(ClipId(link_address(member).map_err(|e| bad(CMD, e))?)).ok_or_else(|| bad(CMD, "missing component"))?.1.link = None;
+                }
+                state.groups.remove(index);
+            }
+        }
+        store(p, seq, &state)?;
+        Ok(json!({"changed":changed}))
+    })
+}

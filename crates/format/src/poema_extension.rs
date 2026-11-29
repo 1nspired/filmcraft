@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -40,6 +40,29 @@ fn has_carrier_mapping(value: &Value, depth: usize) -> Result<bool, FormatError>
         Value::Array(values) => {
             for child in values {
                 if has_carrier_mapping(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+fn has_component_links(value: &Value, depth: usize) -> Result<bool, FormatError> {
+    if depth > MAX_DEPTH {
+        return Err(error("Poema extension exceeds structural bounds"));
+    }
+    match value {
+        Value::Object(o) => {
+            for (key, child) in o {
+                if key == "poema.componentLinks.v1" || has_component_links(child, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for child in a {
+                if child == "poema.componentLinks.v1" || has_component_links(child, depth + 1)? {
                     return Ok(true);
                 }
             }
@@ -166,6 +189,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         if raw.get("version").and_then(Value::as_u64).is_some_and(|v| v < 3) && raw.get("history").is_some_and(|h| h.get("follow_records").is_some()) {
             return Err(error("native ruling audit requires Poema extension version 3"));
         }
+        if raw.get("version").and_then(Value::as_u64).is_some_and(|v| v < 4) && has_component_links(&raw, 0)? {
+            return Err(error("canonical link intent requires Poema extension version 4"));
+        }
         let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
         if !(1..=VERSION).contains(&extension.version) {
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
@@ -208,6 +234,12 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         }
     }
     let mut loaded = super::loaded(env, found);
+    filmcraft_project::ComponentLinks::validate_project(&loaded.project).map_err(error)?;
+    for versions in history.versions.values() {
+        for version in versions.values() {
+            filmcraft_project::ComponentLinks::validate_project(&version.snapshot).map_err(error)?;
+        }
+    }
     loaded.history = history;
     loaded.poema_migrated = old;
     Ok(loaded)

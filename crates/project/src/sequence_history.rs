@@ -149,6 +149,7 @@ impl SequenceHistory {
                 {
                     return Err("invalid native version identity/snapshot".into());
                 }
+                crate::ComponentLinks::validate_project(&version.snapshot)?;
                 for item in version.snapshot.sequences() {
                     if let Some(sequence) = item.as_sequence() {
                         sequence.check_bounds()?;
@@ -160,6 +161,7 @@ impl SequenceHistory {
     }
     pub fn validate_project(&self, project: &Project) -> Result<(), String> {
         self.validate()?;
+        crate::ComponentLinks::validate_project(project)?;
         for item in project.sequences() {
             let Some(text) = item.metadata.get("poema.held.v1") else { continue };
             if text.len() > 32768 {

@@ -4,7 +4,7 @@ The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revis
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 3 retains versions 1–2’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+Extension version 4 retains versions 1–3’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
@@ -33,3 +33,25 @@ Version 3 adds bounded per-sequence `follow_records` to essential SequenceHistor
 Versions 1 and 2 load without inventing a follow audit. A section labeled 1 or 2 that contains the new field refuses; version 3 is required, in current and archived essential state. The upstream schema remains 19 and craft-libs is unchanged. Older extension readers refuse version 3 rather than dropping its audit. Tests use original synthetic fixtures by @1nspired.
 
 Follow append scopes retain their existing project/sequence editorial identity even when no version changes. Cross-namespace audit proposals refuse before publishing any project or history state.
+
+## Canonical component links (extension v4)
+
+Version 4 adds typed `poema.componentLinks.v1` sequence metadata. TrackItem.link
+remains physical membership. The checked section retains editorial group
+identity, member order, saved-precision baseline and sync offsets (exact signed
+tick strings), and provenance. Its members and offset keys must agree exactly
+with the physical group; groups, members, aliases, depth and bytes are bounded.
+The native link/unlink commands update both in one clone-and-check transaction,
+so native Undo and essential archived graphs retain the intent without Node
+companion state. Invalid/mislabeled sections refuse at read/write and edit time.
+
+Versions 1–3 without this section load unchanged; a new section mislabeled as an
+older version refuses in both current and archived graphs. The mandatory Poema
+discriminator makes older upstream readers refuse rather than drop intent.
+Upstream SCHEMA_VERSION stays 19; no craft-libs fork is involved.
+
+Raw native membership changes (including split/copy or the generic toggle) that
+would lose the checked intent refuse before project installation. Those tools
+need their own preservation proof before they can edit a canonical group.
+Explicit component link/unlink commands are available to human and agent
+command clients. Nonempty legacy link import is still separately refused.

@@ -10,6 +10,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 mod clip_identity;
+mod component_links;
+pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
 mod program_extent;
 mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};

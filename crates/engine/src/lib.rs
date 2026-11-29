@@ -48,6 +48,9 @@ pub mod perf;
 mod poema_audio_fades;
 mod poema_audio_law;
 mod poema_channel_sum;
+mod poema_component_links;
+#[cfg(test)]
+mod poema_component_links_tests;
 mod poema_extent;
 mod poema_human_trim;
 mod poema_metadata;
@@ -1073,6 +1076,7 @@ impl Session {
     /// was opened with such a sequence already in it can still be edited (and repaired).
     fn refuse_self_nesting(&self, edited: &Project) -> Result<()> {
         poema_monitor::validate(edited)?;
+        filmcraft_project::ComponentLinks::validate_project(edited).map_err(EngineError::Other)?;
         match edited.nest_cycle() {
             Some(id) if self.project.nest_cycle().is_none() => {
                 let name = edited.item(id).map(|i| i.name.as_str()).unwrap_or_default();
