@@ -12,7 +12,7 @@ pub(crate) const KEY: &str = "poema.chapterMarkers.v1";
 const CMD: &str = "poema.importChapterMarkers";
 const NATIVE: [&str; 5] = ["id", "at", "name", "note", "color"];
 pub(crate) fn timestamp() -> Result<String> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| bad(CMD, e.to_string()))?;
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_err(|e| bad(CMD, e.to_string()))?;
     let seconds = i64::try_from(now.as_secs()).map_err(|_| bad(CMD, "clock exceeds UTC range"))?;
     let date = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, now.subsec_nanos()).ok_or_else(|| bad(CMD, "clock exceeds UTC range"))?;
     Ok(date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
