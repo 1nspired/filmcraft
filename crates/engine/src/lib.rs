@@ -52,6 +52,7 @@ mod poema_audio_crossfades;
 mod poema_audio_crossfades_tests;
 mod poema_audio_fades;
 mod poema_audio_law;
+mod poema_audio_take;
 mod poema_beat_overlays;
 #[cfg(test)]
 mod poema_beat_overlays_tests;
