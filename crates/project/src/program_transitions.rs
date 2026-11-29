@@ -50,7 +50,11 @@ impl ProgramTransition {
         }
     }
     pub fn gain(&self, q: &Sequence, t: Tick) -> f64 {
-        let Some((start, end, restore)) = self.window(q) else { return 1.0 };
+        self.window(q).map_or(1.0, |window| self.gain_in_window(window, t))
+    }
+    /// Evaluate a resolved immutable block window without looking up clips at
+    /// audio sample rate. The next block resolves against its current sequence.
+    pub fn gain_in_window(&self, (start, end, restore): (Tick, Tick, Tick), t: Tick) -> f64 {
         if matches!(self, Self::Fade { .. }) && t == end {
             return 0.0;
         }

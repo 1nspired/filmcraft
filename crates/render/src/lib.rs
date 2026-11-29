@@ -340,7 +340,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
     // CPU playback and the GPU planner's exact CPU fallback.
     let gain = filmcraft_project::ProgramTransition::picture_gain(seq, t) as f32;
     if gain < 1.0 {
-        for pixel in canvas.get().px.chunks_exact_mut(4) {
+        for pixel in canvas.get().px.as_chunks_mut::<4>().0 {
             pixel[0] *= gain;
             pixel[1] *= gain;
             pixel[2] *= gain;
