@@ -114,8 +114,15 @@ pub(crate) fn run(s: &mut Session, p: &Value, delete: bool) -> Result<Value> {
             Some(value.to_string())
         }
     };
+    let human = !s.agent_bridge.staging;
+    let stamp = if human && s.project.item(owner).is_some_and(|i| i.metadata.contains_key(crate::poema_chapters::KEY)) {
+        Some(crate::poema_chapters::timestamp()?)
+    } else {
+        None
+    };
     s.edit(if delete { "Delete Markers" } else { "Edit Markers" }, |project, _| {
         let markers = list(project, owner)?;
+        let prior = stamp.as_ref().map(|_| markers.clone());
         let present: BTreeSet<_> = markers.iter().map(|m| m.id).collect();
         if !ids.is_subset(&present) {
             return Err(bad(id, "no such marker in this owner"));
@@ -166,6 +173,14 @@ pub(crate) fn run(s: &mut Session, p: &Value, delete: bool) -> Result<Value> {
                 }
             }
             markers.sort_by_key(|m| m.start);
+        }
+        if let Some(stamp) = &stamp {
+            crate::poema_chapters::human_edit(
+                project,
+                owner,
+                prior.as_deref().unwrap_or_default(),
+                crate::poema_chapters::HumanEdit { ids: &ids, delete, keep_note: comment.is_some(), moved_intent: None, stamp },
+            )?;
         }
         Ok(())
     })?;
