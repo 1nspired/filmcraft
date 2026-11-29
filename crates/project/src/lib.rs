@@ -541,3 +541,6 @@ impl Project {
 
 #[cfg(test)]
 mod tests;
+
+mod audio_window;
+pub use audio_window::AudioWindow;

@@ -364,6 +364,30 @@ fn build_effects() -> Vec<EffectDef> {
             float32: true,
             yuv: false,
         },
+        EffectDef {
+            id: "clip_audio_window",
+            name: "Source Audio Fade Window",
+            kind: EffectKind::Audio,
+            category: &[],
+            params: vec![
+                fs("in_seconds", "Fade In", 0.0, (0.0, 5.0), (0.0, 5.0), "s", 6),
+                fs("out_seconds", "Fade Out", 0.0, (0.0, 5.0), (0.0, 5.0), "s", 6),
+                fs("in_source", "Fade In Source", 0.0, (-1e9, 1e9), (-60.0, 60.0), "s", 6),
+                fs("out_source", "Fade Out Source", 0.0, (-1e9, 1e9), (-60.0, 60.0), "s", 6),
+                b("in_linear", "Linear Fade In", false),
+                b("out_linear", "Linear Fade Out", false),
+            ]
+            .into_iter()
+            .map(|mut p| {
+                p.animatable = false;
+                p
+            })
+            .collect(),
+            intrinsic: true,
+            accelerated: false,
+            float32: true,
+            yuv: false,
+        },
         // ---- video effects ----
         video(
             "brightness_contrast",

@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -59,6 +59,18 @@ fn has_framing(project: &Project) -> bool {
             })
     })
 }
+fn has_scratch(project: &Project) -> bool {
+    project.sequences().any(|item| {
+        item.as_sequence().is_some_and(|q| {
+            q.all_tracks().any(|t| {
+                t.items.iter().any(|c| {
+                    c.effects.iter().any(|e| e.effect == "clip_audio_window")
+                        || c.identity.as_ref().is_some_and(|i| i.annotations.contains_key("poema.scratchIsolation.v1"))
+                })
+            })
+        })
+    })
+}
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
 }
@@ -76,7 +88,7 @@ fn field(key: &str, parent: &str, value: &Value) -> bool {
         || parent == "metadata" && key.starts_with("poema.")
         || parent == "lanes" && matches!(key, "volume.offset" | "pan.offset")
         || key == "interp" && value == "Cubic"
-        || key == "effect" && value == "clip_audio_fades"
+        || key == "effect" && matches!(value.as_str(), Some("clip_audio_fades" | "clip_audio_window"))
 }
 fn extract(node: &mut Value, path: &mut Vec<String>, entries: &mut Vec<Entry>, depth: usize) -> Result<(), FormatError> {
     if depth > MAX_DEPTH || entries.len() > MAX_ENTRIES {
@@ -153,6 +165,14 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
 }
 pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Option<&SequenceHistory>, pretty: bool) -> Result<Vec<u8>, FormatError> {
     history.cloned().unwrap_or_default().validate_project(project).map_err(error)?;
+    filmcraft_project::AudioWindow::validate_project(project).map_err(error)?;
+    if let Some(history) = history {
+        for versions in history.versions.values() {
+            for version in versions.values() {
+                filmcraft_project::AudioWindow::validate_project(&version.snapshot).map_err(error)?;
+            }
+        }
+    }
     let bytes = craft_fcproj_format::encode(project, view, generator(), false);
     let mut envelope = serde_json::from_slice::<Value>(&bytes).map_err(|e| error(format!("shared project encoding failed: {e}")))?;
     let mut state = Vec::new();
@@ -162,7 +182,13 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
     }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if history.assembly_audits.is_empty() { 7 } else { VERSION };
+        let version = if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
+            VERSION
+        } else if history.assembly_audits.is_empty() {
+            7
+        } else {
+            8
+        };
         let extension = Extension { version, state, history };
         let extension = serde_json::to_value(extension).map_err(|e| error(e.to_string()))?;
         envelope["format"] = Value::String(TAG.into());
@@ -251,6 +277,15 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
     if extension_version < 7 && (has_crossfades(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_crossfades(&v.snapshot))) {
         return Err(error("native audio crossfades require Poema extension version 7"));
     }
+    if extension_version < 9 && (has_scratch(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot))) {
+        return Err(error("native scratch windows require Poema extension version 9"));
+    }
+    filmcraft_project::AudioWindow::validate_project(&loaded.project).map_err(error)?;
+    for versions in history.versions.values() {
+        for version in versions.values() {
+            filmcraft_project::AudioWindow::validate_project(&version.snapshot).map_err(error)?;
+        }
+    }
     filmcraft_project::AudioCrossfade::validate_project(&loaded.project).map_err(error)?;
     for versions in history.versions.values() {
         for version in versions.values() {
@@ -289,7 +324,7 @@ fn legacy_marker(envelope: &Value) -> bool {
                 matches!(k.as_str(), "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents")
                     || k == "identity" && v.get("id").is_some_and(Value::is_string)
                     || k == "interp" && v == "Cubic"
-                    || k == "effect" && v == "clip_audio_fades"
+                    || k == "effect" && matches!(v.as_str(), Some("clip_audio_fades" | "clip_audio_window"))
                     || k.starts_with("poema.")
                     || walk(v, depth + 1)
             }),

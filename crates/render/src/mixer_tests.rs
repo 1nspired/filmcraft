@@ -1142,3 +1142,36 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
 
 #[path = "program_transitions_tests.rs"]
 mod program_transitions;
+
+#[test]
+fn source_audio_window_matches_the_analytic_curve_and_survives_physical_cuts() {
+    for speed in [0.5, 1.0, 2.0] {
+        let mut r = Rig::new(&[dc]);
+        let window =
+            filmcraft_project::AudioWindow { input: 1.0, output: 1.0, in_source: 2.0, out_source: 4.0, in_linear: false, out_linear: false }.effect().unwrap();
+        {
+            let c = &mut r.track(0).items[0];
+            c.source_in = Tick(TICKS_PER_SECOND);
+            c.duration = Tick(4 * TICKS_PER_SECOND);
+            c.speed = speed;
+            c.effects.push(window);
+        }
+        let whole = r.mix(0, 4 * SR as usize);
+        for n in 0..4 * SR as usize {
+            let source = 1.0 + n as f64 / SR as f64 * speed;
+            let shape = |x: f64| (x.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2).sin();
+            let expected = 0.5 * shape(source - 2.0) * shape(4.0 - source);
+            assert!((f64::from(whole[0][n]) - expected).abs() < 1e-6, "speed={speed} sample={n}");
+            assert_eq!(whole[0][n], whole[1][n]);
+        }
+        assert_eq!(r.mix_cut(0, 4 * SR as usize, &[17, 509, 64], None), whole);
+        let mut right = r.track(0).items[0].clone();
+        right.id = filmcraft_project::ClipId(r.p.alloc_id());
+        right.start = Tick(2 * TICKS_PER_SECOND);
+        right.duration = Tick(2 * TICKS_PER_SECOND);
+        right.source_in = Tick(((1.0 + 2.0 * speed) * TICKS_PER_SECOND as f64).round() as i64);
+        r.track(0).items[0].duration = Tick(2 * TICKS_PER_SECOND);
+        r.track(0).items.push(right);
+        assert_eq!(r.mix(0, 4 * SR as usize), whole, "source anchors survive a physical split at speed {speed}");
+    }
+}
