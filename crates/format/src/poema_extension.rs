@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -63,8 +63,10 @@ fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
 }
 fn field(key: &str, parent: &str, value: &Value) -> bool {
-    matches!(key, "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle")
-        || key == "identity" && value.get("id").is_some_and(Value::is_string)
+    matches!(
+        key,
+        "source_end_offset" | "program_extent" | "program_transitions" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle"
+    ) || key == "identity" && value.get("id").is_some_and(Value::is_string)
         || parent == "metadata" && key.starts_with("poema.")
         || parent == "lanes" && matches!(key, "volume.offset" | "pan.offset")
         || key == "interp" && value == "Cubic"
@@ -227,6 +229,16 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         && (has_component_links(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_component_links(&v.snapshot)))
     {
         return Err(error("canonical link intent requires Poema extension version 4"));
+    }
+    let has_programme = |p: &Project| p.sequences().any(|item| item.as_sequence().is_some_and(|q| !q.program_transitions.is_empty()));
+    if extension_version < 6 && (has_programme(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_programme(&v.snapshot))) {
+        return Err(error("native programme transitions require Poema extension version 6"));
+    }
+    filmcraft_project::ProgramTransition::validate_project(&loaded.project).map_err(error)?;
+    for versions in history.versions.values() {
+        for version in versions.values() {
+            filmcraft_project::ProgramTransition::validate_project(&version.snapshot).map_err(error)?;
+        }
     }
     filmcraft_project::ComponentLinks::validate_project(&loaded.project).map_err(error)?;
     if extension_version < 5 && (has_framing(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_framing(&v.snapshot))) {

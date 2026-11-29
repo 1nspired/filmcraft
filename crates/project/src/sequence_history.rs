@@ -151,6 +151,7 @@ impl SequenceHistory {
                 }
                 crate::ComponentLinks::validate_project(&version.snapshot)?;
                 crate::FrameLayout::validate_project(&version.snapshot)?;
+                crate::ProgramTransition::validate_project(&version.snapshot)?;
                 for item in version.snapshot.sequences() {
                     if let Some(sequence) = item.as_sequence() {
                         sequence.check_bounds()?;
@@ -164,6 +165,7 @@ impl SequenceHistory {
         self.validate()?;
         crate::ComponentLinks::validate_project(project)?;
         crate::FrameLayout::validate_project(project)?;
+        crate::ProgramTransition::validate_project(project)?;
         for item in project.sequences() {
             let Some(text) = item.metadata.get("poema.held.v1") else { continue };
             if text.len() > 32768 {
