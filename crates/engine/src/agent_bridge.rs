@@ -509,7 +509,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)
         },
         CommandSpec {
-            params: r#"{"token":str,"scopes":[{"sequence":id,"operations":[{"command":str,"params":object}]}],"followAppends":[{"sequence":id,"entries":[boundedFollowRecord]}]?,"label":str?}"#,
+            params: r#"{"token":str,"scopes":[{"sequence":id,"operations":[{"command":str,"params":object}]}],"followAppends":[{"sequence":id,"entries":[boundedFollowRecord]}]?,"archiveScopes":[id]?,"label":str?}"#,
             ..spec("agent.previewProject", "Preview atomic scoped ruling follow", crate::agent_preview::preview_project, false)
         },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
