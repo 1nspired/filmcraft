@@ -26,8 +26,7 @@ fn fixture() -> (Session, ItemId, Vec<ClipId>) {
             protection: None,
             annotations: BTreeMap::from([(
                 "poema.editorial.v1".into(),
-                json!({"schema":1,"fields":["id","source_in","source_out","timeline_start","timeline_end","duration","fade_in","fade_out"],"props":{}})
-                    .to_string(),
+                r#"{"schema":1,"fields":["id","source_in","source_out","timeline_start","timeline_end","duration","fade_in","fade_out"],"props":{"why":"own fixture","original_author":"own"}}"#.to_string(),
             )]),
             handoff_spans: vec![],
             handoff_offset: Tick::ZERO,

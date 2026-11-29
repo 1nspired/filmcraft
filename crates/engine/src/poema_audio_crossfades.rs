@@ -59,26 +59,6 @@ fn side(c: &mut TrackItem, input: bool, seconds: f64, linear: bool, preserve: bo
     }
     Ok(())
 }
-fn restore_presence(c: &mut TrackItem, input: bool, original: &CrossfadeSide) -> Result<()> {
-    let identity = c.identity.as_mut().ok_or_else(|| bad(CMD, "clip identity missing"))?;
-    let text = identity.annotations.get_mut("poema.editorial.v1").ok_or_else(|| bad(CMD, "editorial presence missing"))?;
-    let mut meta: Value = serde_json::from_str(text).map_err(|e| bad(CMD, e.to_string()))?;
-    let names: &[&str] = if input {
-        &["fade_in", "fade_in_curve", "fade_in_elapsed", "audio_crossfade_in"]
-    } else {
-        &["fade_out", "fade_out_curve", "fade_out_remaining", "audio_crossfade_out"]
-    };
-    let fields = meta["fields"].as_array_mut().ok_or_else(|| bad(CMD, "editorial presence missing"))?;
-    fields.retain(|v| v.as_str().is_none_or(|key| !names.contains(&key)));
-    for key in &original.fields {
-        if names.contains(&key.as_str()) {
-            fields.push(Value::String(key.clone()));
-        }
-    }
-    fields.sort_by_key(|v| original.fields.iter().position(|key| v.as_str() == Some(key.as_str())).unwrap_or(usize::MAX));
-    *text = serde_json::to_string(&meta).map_err(|e| bad(CMD, e.to_string()))?;
-    Ok(())
-}
 fn remove(q: &mut Sequence, id: TransitionId) -> Result<()> {
     let index = q.audio_crossfades.iter().position(|r| r.transition == id).ok_or_else(|| bad(CMD, "crossfade not found"))?;
     let row = q.audio_crossfades.remove(index);
@@ -98,8 +78,6 @@ fn remove(q: &mut Sequence, id: TransitionId) -> Result<()> {
             c.effects.insert(target.min(c.effects.len()), effect);
         }
     }
-    restore_presence(track.item_mut(a).ok_or_else(|| bad(CMD, "outgoing missing"))?, false, &row.outgoing)?;
-    restore_presence(track.item_mut(b).ok_or_else(|| bad(CMD, "incoming missing"))?, true, &row.incoming)?;
     Ok(())
 }
 pub(crate) fn set(s: &mut Session, params: &Value) -> Result<Value> {
@@ -125,6 +103,17 @@ pub(crate) fn set(s: &mut Session, params: &Value) -> Result<Value> {
                 .filter(|tr| q.audio_crossfades.iter().any(|row| row.transition == tr.id))
                 .map(|tr| tr.id)
                 .collect()
+        };
+        let originals = {
+            let q = p.sequence(qid).ok_or(EngineError::NoSequence)?;
+            existing
+                .iter()
+                .filter_map(|id| {
+                    let row = q.audio_crossfades.iter().find(|r| r.transition == *id)?;
+                    let tr = q.audio_tracks.iter().flat_map(|t| &t.transitions).find(|tr| tr.id == *id)?;
+                    Some((tr.from, tr.to, row.clone()))
+                })
+                .collect::<Vec<_>>()
         };
         if i.remove {
             let id = *existing.first().ok_or_else(|| bad(CMD, "crossfade not found"))?;
@@ -162,7 +151,10 @@ pub(crate) fn set(s: &mut Session, params: &Value) -> Result<Value> {
                 return Err(bad(CMD, "unproved crossfade source/layout/link profile"));
             }
         }
-        let row = AudioCrossfade { transition: id, outgoing: original(ca, false)?, incoming: original(cb, true)? };
+        let outgoing =
+            originals.iter().find(|(from, _, _)| *from == Some(a)).map(|(_, _, row)| row.outgoing.clone()).map_or_else(|| original(ca, false), Ok)?;
+        let incoming = originals.iter().find(|(_, to, _)| *to == Some(b)).map(|(_, _, row)| row.incoming.clone()).map_or_else(|| original(cb, true), Ok)?;
+        let row = AudioCrossfade { transition: id, outgoing, incoming };
         let start = ca.end() - half;
         side(track.item_mut(a).ok_or_else(|| bad(CMD, "outgoing missing"))?, false, 0.0, false, false)?;
         side(track.item_mut(b).ok_or_else(|| bad(CMD, "incoming missing"))?, true, 0.0, false, false)?;
