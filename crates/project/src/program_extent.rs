@@ -31,6 +31,7 @@ mod tests {
     use std::collections::BTreeMap;
     fn clip(id: u64, start: Tick, duration: Tick) -> TrackItem {
         TrackItem {
+            custom_label_color: None,
             identity: None,
             source_end_offset: Tick::ZERO,
             id: ClipId(id),
@@ -41,6 +42,7 @@ mod tests {
             duration,
             source_in: Tick::ZERO,
             speed: 1.0,
+            maintain_pitch: false,
             reverse: false,
             enabled: true,
             link: None,

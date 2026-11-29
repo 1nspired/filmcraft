@@ -2,6 +2,121 @@ use crate::{Session, poema_versions};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+// Original synthetic fixtures by @1nspired. Snapshots include directory entries, bytes,
+// modified times and permissions; reads do not alter the compared metadata (atime excluded).
+type DiskState = std::collections::BTreeMap<std::path::PathBuf, DiskEntry>;
+#[derive(Debug, PartialEq, Eq)]
+struct DiskEntry {
+    directory: bool,
+    length: u64,
+    modified: std::time::SystemTime,
+    readonly: bool,
+    bytes: Vec<u8>,
+}
+fn disk_state(root: &std::path::Path) -> DiskState {
+    fn visit(root: &std::path::Path, path: &std::path::Path, out: &mut DiskState) {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        // Windows locks the empty ordinary autosave journal lock file against reads.
+        // Exact length zero proves its empty contents; every nonempty file is read.
+        let bytes = if meta.is_file() && meta.len() != 0 { std::fs::read(path).unwrap() } else { Vec::new() };
+        out.insert(
+            path.strip_prefix(root).unwrap().to_path_buf(),
+            DiskEntry { directory: meta.is_dir(), length: meta.len(), modified: meta.modified().unwrap(), readonly: meta.permissions().readonly(), bytes },
+        );
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                visit(root, &entry.unwrap().path(), out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    visit(root, root, &mut out);
+    out
+}
+fn assert_platform_refusal(error: impl std::fmt::Display) {
+    assert!(error.to_string().contains("managed file leases are not proved on this platform"), "{error}");
+}
+fn refused_save_and_open() {
+    let dir = std::env::temp_dir().join(format!("fc-held-refused-save-{}", crate::agent_bridge::fresh_owner()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session();
+    hold(&mut s);
+    let history = s.sequence_history.clone();
+    let project = s.project.clone();
+    let existing = dir.join("existing.fcproj");
+    std::fs::write(&existing, filmcraft_format::try_encode_with_history(&project, None, Some(&history), true).unwrap()).unwrap();
+    let before = disk_state(&dir);
+    for path in [dir.join("new.fcproj"), existing.clone()] {
+        for command in ["file.saveCopy", "file.saveAs"] {
+            assert_platform_refusal(s.execute(command, json!({"path":path})).unwrap_err());
+            assert_eq!(disk_state(&dir), before);
+            assert!(Arc::ptr_eq(&s.project, &project));
+            assert_eq!(s.sequence_history, history);
+        }
+    }
+    let mut opened = Session::default();
+    opened.prefs.timeline.restore_open_sequences = false;
+    let empty = opened.project.clone();
+    assert_platform_refusal(opened.execute("file.open", json!({"path":existing})).unwrap_err());
+    assert!(Arc::ptr_eq(&opened.project, &empty));
+    assert!(opened.sequence_history.is_empty());
+    assert_eq!(disk_state(&dir), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+fn refused_autosave_and_recovery() {
+    let dir = std::env::temp_dir().join(format!("fc-held-refused-recovery-{}", crate::agent_bridge::fresh_owner()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session();
+    hold(&mut s);
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let before = disk_state(&dir);
+    assert_platform_refusal(s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap_err());
+    assert!(s.persistence.is_none());
+    assert_eq!(disk_state(&dir), before);
+    assert!(Arc::ptr_eq(&s.project, &project));
+    assert_eq!(s.sequence_history, history);
+    let bytes = filmcraft_format::try_encode_with_history(&project, None, Some(&history), true).unwrap();
+    // Build a crashed Unix session's journal independently. Both saved and unsaved
+    // managed recoveries must refuse without removing the candidate or its archive.
+    for (id, path) in [("saved", Some(dir.join("held.fcproj").to_string_lossy().into_owned())), ("unsaved", None)] {
+        let candidate = crate::autosave::recovery_root(&dir).join(id);
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::write(candidate.join("snapshot.fcproj"), &bytes).unwrap();
+        let meta = crate::autosave::JournalMeta { project_path: path, bytes: bytes.len(), ..Default::default() };
+        std::fs::write(candidate.join("session.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    }
+    let mut recovered = Session::default();
+    recovered.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    recovered.persistence.as_ref().unwrap().flush().unwrap();
+    let empty = recovered.project.clone();
+    let candidates = recovered.recovery_candidates().to_vec();
+    assert_eq!(candidates.len(), 2);
+    let before = disk_state(&dir);
+    for id in ["saved", "unsaved"] {
+        assert_platform_refusal(recovered.execute("file.recover", json!({"id":id})).unwrap_err());
+        assert!(Arc::ptr_eq(&recovered.project, &empty));
+        assert!(recovered.sequence_history.is_empty());
+        assert_eq!(recovered.recovery_candidates(), candidates);
+        assert_eq!(disk_state(&dir), before);
+        let candidate = candidates.iter().find(|c| c.id == id).unwrap();
+        let intact = crate::autosave::load_candidate(candidate).unwrap();
+        assert_eq!(intact.project, *project);
+        assert_eq!(intact.history, *history);
+    }
+    // A session can become managed after ordinary autosave starts; explicit and
+    // background autosave must then leave the existing recovery files untouched.
+    recovered.project = project;
+    recovered.sequence_history = history;
+    recovered.revision += 1;
+    recovered.sync_persistence();
+    recovered.persistence.as_ref().unwrap().flush().unwrap();
+    assert_platform_refusal(recovered.execute("file.autoSaveNow", json!({})).unwrap_err());
+    assert_eq!(disk_state(&dir), before);
+    recovered.persistence.take().unwrap().simulate_crash();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn session() -> Session {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
@@ -118,6 +233,10 @@ fn native_import_floor_never_reuses_declined_or_undone_ids() {
 }
 #[test]
 fn native_save_copy_and_open_keep_essential_history_when_view_restore_is_disabled() {
+    if !cfg!(unix) {
+        refused_save_and_open();
+        return;
+    }
     let mut s = session();
     hold(&mut s);
     let history = s.sequence_history.clone();
@@ -170,6 +289,10 @@ fn native_history_capacity_refuses_before_publishing_a_hold() {
 }
 #[test]
 fn native_autosave_and_crash_recovery_preserve_the_archive_and_pending_pointer() {
+    if !cfg!(unix) {
+        refused_autosave_and_recovery();
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("fc-held-recovery-{}", crate::agent_bridge::fresh_owner()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = session();
@@ -179,7 +302,7 @@ fn native_autosave_and_crash_recovery_preserve_the_archive_and_pending_pointer()
     s.execute("file.saveAs", json!({"path":dir.join("held.fcproj")})).unwrap();
     hold(&mut s);
     s.sync_persistence();
-    s.persistence.as_ref().unwrap().flush();
+    s.persistence.as_ref().unwrap().flush().unwrap();
     let project = s.project.clone();
     let history = s.sequence_history.clone();
     let autosave = s.execute("file.autoSaveNow", json!({})).unwrap();

@@ -139,7 +139,7 @@ fn snapshot(s: &mut Session, params: &Value) -> Result<Value> {
     let sequence = sequence_id.and_then(|id| s.project.sequence(id)).map(|q| {
         let track = |t: &filmcraft_project::Track| {
             let items: Vec<_> = t.items.iter().map(|c| {
-                let path = s.project.resolve_media(c.item).map(|(_,m,_)| match &m.media { filmcraft_project::MediaRef::File { path, .. } => Some(path.clone()), _ => None }).flatten();
+                let path = s.project.resolve_media(c.item).and_then(|(_,m,_)| match &m.media { filmcraft_project::MediaRef::File { path, .. } => Some(path.clone()), _ => None });
                 let mut identity = serde_json::to_value(&c.identity).unwrap_or(Value::Null);
                 if let Some(spans) = identity.get_mut("handoffSpans").and_then(Value::as_array_mut) {
                     for span in spans {
@@ -457,7 +457,7 @@ fn patch_clip(s: &mut Session, params: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 fn spec(id: &'static str, label: &'static str, run: fn(&mut Session, &Value) -> Result<Value>, journal: bool) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params: "{…}", enabled: always, run, journal }
+    CommandSpec { id, label, menu: &[], shortcut: None, params: "{…}", enabled: always, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![

@@ -28,7 +28,7 @@ fn essential_history_roundtrips_even_when_view_is_unreadable() {
     assert_eq!(loaded.project, project);
     assert_eq!(loaded.history, history);
     assert!(loaded.view.is_none());
-    assert_eq!(loaded.schema_version, 22);
+    assert_eq!(loaded.schema_version, 19);
 }
 #[test]
 fn corrupt_history_refuses_the_whole_file_instead_of_dropping_it() {
@@ -38,11 +38,11 @@ fn corrupt_history_refuses_the_whole_file_instead_of_dropping_it() {
         [serde_json::json!(null), serde_json::json!({"versions":"bad"}), serde_json::json!({"unexpected":true}), serde_json::json!({"floors":{"invalid":1}})]
     {
         let mut altered = doc.clone();
-        altered["history"] = bad;
+        altered["poema_extension"]["history"] = bad;
         assert!(matches!(decode(&serde_json::to_vec(&altered).unwrap()), Err(FormatError::Corrupt(_))));
     }
     let mut altered = doc;
-    altered["history"]["versions"]["p_test|q_test"]["20"]["signature"] = serde_json::json!("bad");
+    altered["poema_extension"]["history"]["versions"]["p_test|q_test"]["20"]["signature"] = serde_json::json!("bad");
     assert!(decode(&serde_json::to_vec(&altered).unwrap()).is_err());
 }
 #[test]
@@ -50,7 +50,7 @@ fn schema21_migrates_to_empty_essential_history_without_changing_project() {
     let (project, _) = fixture();
     let mut doc: Value = serde_json::from_slice(&encode(&project, false)).unwrap();
     doc["schema_version"] = serde_json::json!(21);
-    let loaded = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    let loaded = decode_legacy_poema(&serde_json::to_vec(&doc).unwrap()).unwrap();
     assert!(loaded.history.is_empty());
     assert_eq!(loaded.project, project);
     assert!(loaded.migrated());

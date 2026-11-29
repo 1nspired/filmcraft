@@ -58,6 +58,8 @@ mod tests {
         tail.start = prior_end + Tick(TICKS_PER_SECOND);
         tail.duration = Tick(TICKS_PER_SECOND);
         sequence.audio_tracks[0].items = vec![tail];
+        // Replacing the audio content also removes its old transition endpoints.
+        sequence.audio_tracks[0].transitions.clear();
         let expected = sequence.video_tracks[0].items.iter().map(|clip| clip.start + clip.duration).max().unwrap();
         sequence.check().unwrap();
         session.project = Arc::new(project);

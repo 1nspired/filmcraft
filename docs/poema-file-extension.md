@@ -1,0 +1,19 @@
+# Poema essential state in fcproj files
+
+The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
+
+A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
+
+Extension version 1 stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+
+The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
+
+Save, checkpoint, autosave and recovery use fallible serialization and propagate errors before replacing a valid file. Upstream document-relative media paths are used for the live project. History snapshots retain their existing immutable source references. Whole-project managed history round trips remain required. History-aware project subsetting/media collection and native shared interchange that cannot preserve Poema state explicitly refuse; they are not advertised as completed capabilities. Existing Poema Resolve/Premiere/FCP/Avid export adapters are unchanged.
+
+Synthetic original fixtures in crates/format/src/poema_extension_tests.rs independently build historical envelopes, retain every value on migration, reopen current files exactly, exercise corrupt extensions and show the unchanged shared upstream decoder's refusal. No client film or media is read.
+
+## Platforms and managed file leases
+
+Poema-managed files are Unix-only (macOS, Linux and FreeBSD) until Windows managed leases receive their own proof. On non-Unix platforms, including Windows, save, save-copy, managed autosave and recovery refuse with `managed file leases are not proved on this platform` before writing, replacing a file or installing recovered state. Saved and unsaved recovery candidates, including their essential history and pending approval pointer, remain intact. Ordinary FilmCraft projects do not acquire this Poema restriction.
+
+The save/open and autosave/crash-recovery tests run on every platform: Unix retains the complete archive and pending-pointer round-trip assertions; non-Unix verifies the intended refusal, unchanged in-memory state and unchanged directory entries, bytes and metadata. Synthetic recovery journals are original @1nspired fixtures; no client data is used.

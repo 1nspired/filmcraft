@@ -37,6 +37,12 @@ fn sidecar(path: &Path) -> PathBuf {
     name.push(".poema-owner.lock");
     PathBuf::from(name)
 }
+pub(crate) fn platform(project: &Project) -> Result<()> {
+    if !cfg!(unix) && marked(project) {
+        return Err(error("managed file leases are not proved on this platform"));
+    }
+    Ok(())
+}
 fn marked(project: &Project) -> bool {
     project.items.values().any(|item| item.metadata.contains_key("poema.editorial.v1"))
 }
@@ -54,7 +60,7 @@ pub(crate) fn required(project: &Project, path: &str) -> Result<bool> {
     match canonical(Path::new(path)) {
         Ok(path) => present(&sidecar(&path)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(error(e)),
+        Err(e) => Err(error(format!("{path}: {e}"))),
     }
 }
 #[derive(Debug)]
@@ -263,7 +269,8 @@ fn checkpoint_impl(s: &mut Session, p: &serde_json::Value, freeze: bool) -> Resu
         }
     }
     let view = s.project_view();
-    let bytes = filmcraft_format::encode_with_history(&s.project, Some(&view), Some(&s.sequence_history), false);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, Some(&view), Some(&s.sequence_history), false)
+        .map_err(|e| bad("poema.checkpoint", e.to_string()))?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(bad("poema.checkpoint", "checkpoint exceeds 4MiB"));
     }

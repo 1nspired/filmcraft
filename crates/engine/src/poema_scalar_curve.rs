@@ -385,4 +385,57 @@ mod tests {
         p.keyframes[0].out_handle = Some([0.3, 4.0]);
         assert_ne!(curve_basis(&p).unwrap(), before);
     }
+    #[test]
+    fn upstream_multi_key_moves_and_interpolation_keep_poema_human_provenance_and_one_undo() {
+        for movement in [true, false] {
+            let (mut s, c, e) = demo();
+            let frame = s.sequence_rate().frame_duration();
+            let source_in = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.source_in;
+            assert!(s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.duration > frame * 8);
+            s.execute(CMD,json!({"clip":c,"effect":e,"param":"level","points":[{"time":(source_in+frame*2).0,"value":-18.0},{"time":(source_in+frame*4).0,"value":-6.0}]})).unwrap();
+            let q = s.state.active_sequence.unwrap();
+            let clip = Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().find_item_mut(ClipId(c)).unwrap().1;
+            clip.identity = Some(Box::new(filmcraft_project::ClipIdentity {
+                id: "c_multikey".into(),
+                parent: Some("c_parent".into()),
+                protection: None,
+                annotations: std::collections::BTreeMap::from([(crate::poema_metadata::KEY.into(), "{}".into())]),
+                handoff_spans: Vec::new(),
+            }));
+            let before = serde_json::to_value(&s.project).unwrap();
+            let depth = s.history.undo.len();
+            let times = s.project.sequence(q).unwrap().find_item(ClipId(c)).unwrap().1.effects[e].params["level"]
+                .keyframes
+                .iter()
+                .map(|k| k.time.0)
+                .collect::<Vec<_>>();
+            let keys = times.iter().map(|time| json!({"clip":c,"effect":e,"param":"level","time":time})).collect::<Vec<_>>();
+            let delta = s.sequence_rate().tick_of(2);
+            let (command, params) = if movement {
+                ("effects.moveKeyframes", json!({"keyframes":keys,"delta":delta.0}))
+            } else {
+                ("effects.setInterpolation", json!({"keyframes":keys,"interpolation":"linear"}))
+            };
+            s.execute(command, params).unwrap();
+            let clip = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1;
+            let identity = clip.identity.as_ref().unwrap();
+            assert_eq!(identity.id, "c_multikey");
+            assert_eq!(identity.parent.as_deref(), Some("c_parent"));
+            assert_eq!(identity.protection.as_deref(), Some("human"));
+            assert_eq!(identity.annotations[CURVE_BY], "human");
+            assert_eq!(identity.annotations[CURVE_PRESENT], "true");
+            assert_eq!(identity.annotations[CURVE_BASIS], curve_basis(&clip.effects[e].params["level"]).unwrap());
+            for (k, time) in clip.effects[e].params["level"].keyframes.iter().zip(times) {
+                if movement {
+                    assert_eq!(k.time.0, time + delta.0);
+                } else {
+                    assert_eq!(k.time.0, time);
+                    assert_eq!(k.interp, Interpolation::Linear);
+                }
+            }
+            assert_eq!(s.history.undo.len(), depth + 1);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        }
+    }
 }
