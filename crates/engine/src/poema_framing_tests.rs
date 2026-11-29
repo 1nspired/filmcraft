@@ -169,3 +169,45 @@ fn repeated_native_frame_and_reframe_commands_do_not_allocate_undo_steps() {
     assert_eq!(s.project, before);
     assert_eq!(s.history.undo.len(), depth);
 }
+
+#[test]
+fn non_dyadic_zoom_matches_the_requested_continuous_source_window() {
+    let (mut s, q, clips, w, h) = fixture();
+    let (scale, x, y) = (1.333, 0.25, -0.5);
+    s.execute("poema.reframePicture", request(clips[0], w, h, json!({"scale":scale,"x":x,"y":y}))).unwrap();
+    let inv = matrix(&s, q, clips[0], w, h).inverse().unwrap();
+    let a = inv.apply(Vec2::ZERO);
+    let b = inv.apply(Vec2::new(f64::from(w), f64::from(h)));
+    let cw = f64::from(w) / scale;
+    let ch = f64::from(h) / scale;
+    let left = (f64::from(w) - cw) * (1.0 + x) / 2.0;
+    let top = (f64::from(h) - ch) * (1.0 + y) / 2.0;
+    near(a.x, left);
+    near(a.y, top);
+    near(b.x, left + cw);
+    near(b.y, top + ch);
+}
+
+#[test]
+fn an_explicit_null_frame_is_unset_and_clear_removes_its_presence_once() {
+    let (mut s, q, clips, w, h) = fixture();
+    let item = Arc::make_mut(&mut s.project).item_mut(q).unwrap();
+    let mut meta: Value = serde_json::from_str(&item.metadata["poema.editorial.v1"]).unwrap();
+    meta["settings"]["frame"] = Value::Null;
+    item.metadata.insert("poema.editorial.v1".into(), meta.to_string());
+    let before = s.project.clone();
+    s.execute("poema.setPictureFrame", json!({"baseWidth":w,"baseHeight":h})).unwrap();
+    let item = s.project.item(q).unwrap();
+    let meta: Value = serde_json::from_str(&item.metadata["poema.editorial.v1"]).unwrap();
+    assert!(meta["settings"].get("frame").is_none());
+    let depth = s.history.undo.len();
+    s.execute("poema.setPictureFrame", json!({"baseWidth":w,"baseHeight":h})).unwrap();
+    assert_eq!(s.history.undo.len(), depth);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("poema.reframePicture", request(clips[0], w, h, json!({"scale":2,"x":0.25,"y":0}))).unwrap();
+    let item = s.project.item(q).unwrap();
+    let meta: Value = serde_json::from_str(&item.metadata["poema.editorial.v1"]).unwrap();
+    assert!(meta["settings"]["frame"].is_null());
+    assert!(!FrameLayout::read(&s.project, q).unwrap().unwrap().frame_override);
+}

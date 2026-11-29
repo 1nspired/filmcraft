@@ -71,7 +71,9 @@ fn context(p: &Project, id: ItemId, base_width: u32, base_height: u32, command: 
         return Err(bad(command, "framing needs verified sequence settings"));
     }
     let old = FrameLayout::read(p, id).map_err(|e| bad(command, e))?;
-    let frame_override = meta["settings"].get("frame").is_some();
+    // Saved null/falsy fields are not an active override. A clear still has to
+    // remove that field, matching Poema's absence/null distinction exactly.
+    let frame_override = meta["settings"].get("frame").is_some_and(Value::is_object);
     let layout = old.unwrap_or(FrameLayout { schema: 1, base_width, base_height, frame_override });
     layout.check().map_err(|e| bad(command, e))?;
     if (base_width, base_height) != (layout.base_width, layout.base_height) || frame_override != layout.frame_override {
@@ -141,13 +143,17 @@ pub(crate) fn frame(s: &mut Session, params: &Value) -> Result<Value> {
     let i: FrameIntent = serde_json::from_value(params.clone()).map_err(|e| bad(FRAME, e.to_string()))?;
     let size = match (i.width, i.height) {
         (None, None) => None,
-        (Some(w), Some(h)) if (320..=7680).contains(&w) && (320..=7680).contains(&h) && w % 2 == 0 && h % 2 == 0 => Some((w, h)),
+        (Some(w), Some(h)) if (320..=7680).contains(&w) && (320..=7680).contains(&h) && w.is_multiple_of(2) && h.is_multiple_of(2) => Some((w, h)),
         _ => return Err(bad(FRAME, "frame needs two even dimensions in 320..7680, or neither to clear")),
     };
     let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let (layout, _, _) = context(&s.project, id, i.base_width, i.base_height, FRAME)?;
+    let (layout, meta, _) = context(&s.project, id, i.base_width, i.base_height, FRAME)?;
     let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-    if layout.frame_override == size.is_some() && size.unwrap_or((layout.base_width, layout.base_height)) == (q.settings.width, q.settings.height) {
+    let needs_clear = size.is_none() && meta["settings"].get("frame").is_some();
+    if !needs_clear
+        && layout.frame_override == size.is_some()
+        && size.unwrap_or((layout.base_width, layout.base_height)) == (q.settings.width, q.settings.height)
+    {
         return Ok(json!({"frame":size.map(|(width,height)|json!({"width":width,"height":height}))}));
     }
     s.edit("Set sequence picture frame", move |p, _| {

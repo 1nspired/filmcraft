@@ -28,7 +28,7 @@ pub struct PicturePose {
     pub scale: f64,
 }
 fn even_size(w: u32, h: u32) -> bool {
-    (2..=7680).contains(&w) && (2..=7680).contains(&h) && w % 2 == 0 && h % 2 == 0
+    (2..=7680).contains(&w) && (2..=7680).contains(&h) && w.is_multiple_of(2) && h.is_multiple_of(2)
 }
 impl FrameLayout {
     pub fn check(self) -> Result<(), String> {
