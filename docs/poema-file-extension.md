@@ -164,3 +164,19 @@ The bounded profile refuses range/kind/URL/author changes to managed chapter mar
 unknown identities, oversized evidence and unsupported field shapes. Complete
 public-host, readBack and synthetic render qualification is a separate gate;
 these primitives do not enable a real film or general compound marker edits.
+
+
+## Guarded current export
+
+`agent.renderCurrent` checks the current sequence read ticket before resolving a
+new canonical output path. It requires `wait:true`, refuses sequence overrides
+and existing output files, and renders an immutable Arc snapshot in an isolated
+reader Session. It returns the exact native revision, sequence and ticket with
+the ordinary export result. The live graph, Undo, pending proposals and command
+journal remain unchanged. Stale reads are refused before output is created;
+clients never retry automatically. Poema's Export caller publishes its report
+and timeline from that same captured document, retaining failed work under a
+unique incomplete directory. Transcript captions, master processing and delivery
+size overrides remain planned until represented and proved natively. This adds
+no file-format fields, extension version or upstream schema migration. Existing
+Unix-only managed-file lease policy remains unchanged.

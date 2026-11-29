@@ -76,6 +76,7 @@ mod poema_monitor;
 mod poema_program_transitions;
 #[cfg(test)]
 mod poema_program_transitions_tests;
+mod poema_render;
 mod poema_replace;
 mod poema_retime;
 mod poema_scalar_curve;
