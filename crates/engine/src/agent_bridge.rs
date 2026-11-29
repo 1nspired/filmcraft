@@ -185,6 +185,7 @@ fn allowed(id: &str) -> bool {
             | "poema.insertComponents"
             | "poema.reframePicture"
             | "poema.setPictureFrame"
+            | "poema.beatOverlays"
             | "poema.audioCrossfade"
             | "poema.programDip"
             | "poema.programFade"
@@ -474,6 +475,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
+        spec("poema.beatOverlays", "Conform beat overlay edges", crate::poema_beat_overlays::apply, true),
         spec("poema.audioCrossfade", "Set audio crossfade", crate::poema_audio_crossfades::set, true),
         spec("poema.programDip", "Set programme dip", crate::poema_program_transitions::dip, true),
         spec("poema.programFade", "Set programme terminal fade", crate::poema_program_transitions::fade, true),
