@@ -99,6 +99,40 @@ pub(crate) fn captured(s: &Session, next: &Arc<Project>) -> Result<Arc<SequenceH
     preflight(next, &history)?;
     Ok(Arc::new(history))
 }
+/// A follow promises to keep the prior cut even before a held proposal has
+/// established this namespace. Do not reuse a version after cut Undo.
+pub(crate) fn captured_follows(s: &Session, next: &Arc<Project>, scopes: &[ItemId]) -> Result<Arc<SequenceHistory>> {
+    for id in scopes {
+        let before = required(&s.project, *id)?;
+        let after = required(next, *id)?;
+        if before.version == after.version {
+            continue;
+        }
+        let key = SequenceHistory::key(&before.project, &before.alias).map_err(|e| bad(CMD, e))?;
+        if before.project != after.project
+            || before.alias != after.alias
+            || after.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))?
+        {
+            return Err(bad(CMD, "follow publication must allocate the exact next native editorial version"));
+        }
+        if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version))
+            && prior.signature != signature(&s.project, *id)?
+        {
+            return Err(bad(CMD, "unversioned native changes diverged from the immutable prior version; no follow published"));
+        }
+    }
+    let mut history = (*captured(s, next)?).clone();
+    for id in scopes {
+        let before = required(&s.project, *id)?;
+        let after = required(next, *id)?;
+        if before.version != after.version {
+            retain(&mut history, s.project.clone(), &before)?;
+            retain(&mut history, next.clone(), &after)?;
+        }
+    }
+    preflight(next, &history)?;
+    Ok(Arc::new(history))
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Read {

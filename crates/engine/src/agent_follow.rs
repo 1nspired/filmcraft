@@ -58,7 +58,8 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         staged = next;
         results.extend(rows);
     }
-    let mut history = (*poema_versions::captured(s, &staged.project)?).clone();
+    let addressed: Vec<_> = r.follow_appends.iter().map(|append| ItemId(append.sequence)).collect();
+    let mut history = (*poema_versions::captured_follows(s, &staged.project, &addressed)?).clone();
     seen.clear();
     for append in r.follow_appends {
         if !seen.insert(append.sequence) || append.entries.is_empty() {
@@ -291,5 +292,42 @@ mod imported_audit_tests {
         assert_eq!(&actual[..298], &old[2..]);
         assert_eq!(actual[298], row);
         assert_eq!(actual[299], row2);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    #[test]
+    fn follow_keeps_both_native_graphs_and_reserves_undone_version_numbers() {
+        let mut s = Session::default();
+        let (p, q) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        let seq = s.project.sequence(q).unwrap();
+        let clip = seq.video_tracks[0].items[0].id;
+        let settings = seq.settings.clone();
+        let meta = json!({"schema":1,"project_id":"p_versions","sequence_id":"q_versions","root":{"version":1},"fields":["version"],"settings":{"width":settings.width,"height":settings.height,"fps":settings.frame_rate.as_f64()},"tracks":{},"assets":{},"links":{}});
+        Arc::make_mut(&mut s.project).items.get_mut(&q).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), meta.to_string());
+        let before = s.project.clone();
+        let mut next = meta;
+        next["root"]["version"] = json!(2);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview=s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":next}}]}],"followAppends":[{"sequence":q.0,"entries":[{"key":"remove-one","action":"removed","version":2}]}]})).unwrap();
+        let done = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        let after = s.project.clone();
+        let versions = &s.sequence_history.versions["p_versions|q_versions"];
+        assert_eq!(*versions[&1].snapshot, *before);
+        assert_eq!(*versions[&2].snapshot, *after);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":done["commit"]})).unwrap();
+        let info = s.execute("poema.versionInfo", json!({"sequence":q.0})).unwrap();
+        assert_eq!(info["currentVersion"], 1);
+        assert_eq!(info["nextVersion"], 3);
+        assert_eq!(s.sequence_history.follow_records["p_versions|q_versions"][0]["version"], 2);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let loaded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(loaded.project, *before);
+        assert_eq!(loaded.history, *s.sequence_history);
     }
 }
