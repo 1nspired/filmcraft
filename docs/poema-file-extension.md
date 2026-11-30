@@ -245,3 +245,20 @@ profiles still refuse. Both additions use upstream project representations; no
 new schema number, extension state, dependency, runtime grant, or migration is
 introduced. Synthetic private/commit/Undo, stale, and bad-suffix proofs accompany
 these paths. Platform managed-file lease restrictions above still apply.
+
+## Atomic linked range cuts
+
+`poema.exciseRange` performs a bounded whole-frame lift or ripple through the
+native edit algebra inside one clone-and-check edit. It reconstructs canonical
+picture/sound relationships from surviving pre-cut overlaps, retaining group
+aliases, sync offsets, provenance and exact saved-precision baselines. A second
+surviving picture fragment receives the next unused group suffix. Ambiguous
+multiple membership refuses before publication rather than silently relinking.
+Timed carriers remain native clip fields through both halves and Undo.
+
+Ordinary clip fades shorten at the cut boundary; source-window continuations
+retain the existing saved phase law. The values stay in native envelope effects,
+never in editorial annotations. The command uses existing extension fields and
+does not advance upstream or Poema file-format versions. Captions, transitions,
+retiming, source tails, mapping and clip automation require their combined proof.
+Original synthetic fixtures are by @1nspired; no client film is used.
