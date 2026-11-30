@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -182,8 +182,10 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
     }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
+        let version = if !history.fit_pick_records.is_empty() {
             VERSION
+        } else if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
+            9
         } else if history.assembly_audits.is_empty() {
             7
         } else {
@@ -216,6 +218,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         if raw.get("version").and_then(Value::as_u64).is_some_and(|v| v < 8) && raw.get("history").is_some_and(|h| h.get("assembly_audits").is_some()) {
             return Err(error("native assembly audit requires Poema extension version 8"));
         }
+        if raw.get("version").and_then(Value::as_u64).is_some_and(|v| v < 10) && raw.get("history").is_some_and(|h| h.get("fit_pick_records").is_some()) {
+            return Err(error("native fit-pick receipts require Poema extension version 10"));
+        }
         let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
         if !(1..=VERSION).contains(&extension.version) {
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
@@ -231,6 +236,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
             }
             if raw.get("assembly_audits").is_some() {
                 return Err(error("legacy schema numbers cannot carry the native assembly audit; Poema extension version 8 is required"));
+            }
+            if raw.get("fit_pick_records").is_some() {
+                return Err(error("legacy schema numbers cannot carry native fit-pick receipts; Poema extension version 10 is required"));
             }
             history = serde_json::from_value(raw).map_err(|e| error(format!("corrupt legacy Poema history: {e}")))?;
         }

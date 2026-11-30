@@ -53,6 +53,9 @@ struct Request {
     creations: Vec<Creation>,
     #[serde(default)]
     assembly_audits: Vec<AssemblyAudit>,
+    /// Durable choice rows publish atomically with the sequence, outside cut Undo.
+    #[serde(default)]
+    fit_pick_appends: Vec<Append>,
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
     let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
@@ -65,8 +68,9 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.archive_scopes.len() > 64
         || r.creations.len() > 1
         || r.assembly_audits.len() > 1
+        || r.fit_pick_appends.len() > 1
         || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
-        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty()
+        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty() && r.fit_pick_appends.is_empty()
     {
         return Err(bad(CMD, "need bounded scopes or follow appends and an explicit read ticket"));
     }
@@ -168,6 +172,24 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
             prior.drain(..prior.len() - 300);
         }
         history.follow_records.insert(key, prior);
+    }
+    for append in r.fit_pick_appends {
+        let id = ItemId(append.sequence);
+        if !addressed.contains(&id) || staged.project.sequence(id) == s.project.sequence(id) || append.entries.is_empty() || append.entries.len() > 1 {
+            return Err(bad(CMD, "a fit-pick receipt requires one real edited sequence and one row"));
+        }
+        let address = poema_versions::address(&staged.project, id)?.ok_or_else(|| bad(CMD, "fit pick needs native editorial identity/version"))?;
+        let key = SequenceHistory::key(&address.project, &address.alias).map_err(|e| bad(CMD, e))?;
+        SequenceHistory::validate_fit_pick_entries(&key, &append.entries).map_err(|e| bad(CMD, e))?;
+        if append.entries.iter().any(|row| row["result"]["version"].as_u64() != Some(address.version)) {
+            return Err(bad(CMD, "fit-pick receipt must name the staged editorial version"));
+        }
+        let prior = history.fit_pick_records.entry(key.clone()).or_default();
+        if append.entries.iter().any(|row| prior.iter().any(|old| old["id"] == row["id"])) {
+            return Err(bad(CMD, "fit pick already recorded; recover its existing receipt without replay"));
+        }
+        prior.extend(append.entries);
+        SequenceHistory::validate_fit_pick_entries(&key, prior).map_err(|e| bad(CMD, e))?;
     }
     for audit in r.assembly_audits {
         let id = ItemId(audit.sequence);
@@ -340,6 +362,69 @@ mod tests {
         assert_eq!(s.sequence_history.follow_records["p_fixture|q_a"], [entry("once")]);
         let p = request(&mut s, json!([]), json!([{"sequence":a.0,"entries":[entry("once")]}]));
         assert!(s.execute(CMD, p).is_err());
+    }
+    // Original synthetic policy rows by @1nspired, no external film data.
+    fn fit_pick_row(id: &str) -> Value {
+        json!({"schema":2,"id":id,"via":"candidate-pick","kind":"pick","op":"fit_window","class":"taste","train":true,
+            "source":{"timeline_id":"q_a"},"proposal":{"sequence":"q_a","version":1,"candidates":[{"in":0,"out":1}]},
+            "result":{"version":2,"chosen":0},"before":[{}],"after":[{}],"provenance":{"by":"human"}})
+    }
+    fn fit_pick_request(s: &mut Session, a: ItemId, c: ClipId, row: Value) -> Value {
+        let settings = &s.project.sequence(a).unwrap().settings;
+        let metadata = json!({"schema":1,"project_id":"p_fixture","sequence_id":"q_a","root":{"version":2},"fields":["version"],
+            "settings":{"width":settings.width,"height":settings.height,"fps":settings.frame_rate.as_f64()},"tracks":{},"assets":{},"links":{}});
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        json!({"token":read["token"],"scopes":[{"sequence":a.0,"operations":[trim(c),
+            {"command":"poema.setSequenceMetadata","params":{"metadata":metadata}}]}],
+            "archiveScopes":[a.0],"fitPickAppends":[{"sequence":a.0,"entries":[row]}]})
+    }
+    #[test]
+    fn fit_pick_cut_and_durable_receipt_commit_once_and_receipt_survives_undo_and_reopen() {
+        let (mut s, a, _, c, _) = fixture();
+        let original = s.project.clone();
+        let row = fit_pick_row("fr_own_choice");
+        let request = fit_pick_request(&mut s, a, c, row.clone());
+        let preview = s.execute(CMD, request.clone()).unwrap();
+        assert_eq!(s.project, original);
+        assert!(s.sequence_history.fit_pick_records.is_empty());
+        let commit = s.execute("agent.commitPreview", json!({"token":request["token"],"preview":preview["preview"]})).unwrap();
+        let key = "p_fixture|q_a";
+        assert_eq!(s.sequence_history.fit_pick_records[key], [row.clone()]);
+        let edited = s.project.clone();
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":commit["commit"]})).unwrap();
+        assert_eq!(s.project, original);
+        assert_eq!(s.sequence_history.fit_pick_records[key], [row.clone()]);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, edited);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), true).unwrap();
+        let loaded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(loaded.project, *edited);
+        assert_eq!(loaded.history.fit_pick_records[key], [row]);
+        assert_eq!(loaded.history, *s.sequence_history);
+    }
+    #[test]
+    fn fit_pick_receipts_refuse_foreign_duplicate_and_record_only_changes_atomically() {
+        let (mut s, a, _, c, _) = fixture();
+        let original = s.project.clone();
+        let history = s.sequence_history.clone();
+        let mut row = fit_pick_row("fr_own_choice");
+        row["source"]["timeline_id"] = json!("q_foreign");
+        let bad = fit_pick_request(&mut s, a, c, row);
+        assert!(s.execute(CMD, bad).is_err());
+        assert_eq!(s.project, original);
+        assert_eq!(s.sequence_history, history);
+        let request = fit_pick_request(&mut s, a, c, fit_pick_row("fr_own_choice"));
+        let preview = s.execute(CMD, request.clone()).unwrap();
+        s.execute("agent.commitPreview", json!({"token":request["token"],"preview":preview["preview"]})).unwrap();
+        let edited = s.project.clone();
+        let audit = s.sequence_history.clone();
+        let duplicate = fit_pick_request(&mut s, a, c, fit_pick_row("fr_own_choice"));
+        assert!(s.execute(CMD, duplicate).is_err());
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        assert!(s.execute(CMD, json!({"token":read["token"],"scopes":[{"sequence":a.0,"operations":[]}],"fitPickAppends":[{"sequence":a.0,"entries":[fit_pick_row("fr_other")]}]})).is_err());
+        assert_eq!(s.project, edited);
+        assert_eq!(s.sequence_history, audit);
     }
 }
 

@@ -12,6 +12,29 @@ Save, checkpoint, autosave and recovery use fallible serialization and propagate
 
 Synthetic original fixtures in crates/format/src/poema_extension_tests.rs independently build historical envelopes, retain every value on migration, reopen current files exactly, exercise corrupt extensions and show the unchanged shared upstream decoder's refusal. No client film or media is read.
 
+## Durable fitted-window choices (v10)
+
+A bounded `SequenceHistory.fit_pick_records` ledger retains Poema schema-2
+candidate-pick rows outside cut Undo, like the existing ruling audit. A guarded
+`agent.previewProject` request can append one `fitPickAppends` row atomically with
+an actual edited scope. Rows name that scope's project/sequence and staged
+editorial version. Duplicate ids, foreign identities, receipt-only requests and
+capacity overflow refuse before publication. The ledger is recovery authority
+for the append-only Poema finish-record mirror; it does not rank candidates or
+supply current clip geometry.
+
+Files containing these rows require Poema extension **10**, while files without
+them retain their previous minimum extension version. Versions 1–9 and the
+one-time v16–v22 reader retain their existing meanings. Relabelling this new
+state as an older extension or legacy schema refuses. The shared upstream
+SCHEMA_VERSION, migrations and craft-libs revision remain unchanged. Old Poema
+readers refuse the new state rather than dropping it. Managed-file leases
+remain Unix-only; this feature adds no Windows lease support.
+
+Original @1nspired synthetic engine/format proofs cover atomic cut+receipt,
+foreign/duplicate/receipt-only refusal, cut Undo/Redo, file round-trip and the
+independent upstream schema/version discriminator.
+
 ## Source-anchored scratch windows (v9)
 
 The optional native `clip_audio_window` intrinsic stores fade durations, source

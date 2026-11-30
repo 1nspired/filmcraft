@@ -521,7 +521,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)
         },
         CommandSpec {
-            params: r#"{"token":str,"scopes":[{"sequence":id,"operations":[{"command":str,"params":object}]}],"followAppends":[{"sequence":id,"entries":[boundedFollowRecord]}]?,"archiveScopes":[id]?,"creations":[{"name":str,"frame":object,"metadata":object?,"record":object?}]?,"assemblyAudits":[{"sequence":id,"version":uint}]?,"label":str?}"#,
+            params: r#"{"token":str,"scopes":[{"sequence":id,"operations":[{"command":str,"params":object}]}],"followAppends":[{"sequence":id,"entries":[boundedFollowRecord]}]?,"archiveScopes":[id]?,"creations":[{"name":str,"frame":object,"metadata":object?,"record":object?}]?,"assemblyAudits":[{"sequence":id,"version":uint}]?,"fitPickAppends":[{"sequence":id,"entries":[boundedCandidatePickRecord]}]?,"label":str?}"#,
             ..spec("agent.previewProject", "Preview atomic scoped ruling follow", crate::agent_preview::preview_project, false)
         },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),

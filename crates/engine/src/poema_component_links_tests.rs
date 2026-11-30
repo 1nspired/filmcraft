@@ -162,6 +162,7 @@ fn archived_only_component_links_are_essential_and_validate_before_read_or_write
         versions: std::collections::BTreeMap::from([(key, std::collections::BTreeMap::from([(1, Arc::new(version))]))]),
         follow_records: Default::default(),
         assembly_audits: Default::default(),
+        fit_pick_records: Default::default(),
     };
     let bytes = filmcraft_format::try_encode_with_history(&original, None, Some(&history), false).unwrap();
     let loaded = filmcraft_format::decode(&bytes).unwrap();

@@ -389,5 +389,8 @@ pub(crate) fn summary(s: &Session) -> Result<Value> {
     if !s.sequence_history.assembly_audits.is_empty() {
         summary["assemblyAudits"] = json!(s.sequence_history.assembly_audits);
     }
+    if !s.sequence_history.fit_pick_records.is_empty() {
+        summary["fitPicks"] = json!(s.sequence_history.fit_pick_records);
+    }
     Ok(summary)
 }

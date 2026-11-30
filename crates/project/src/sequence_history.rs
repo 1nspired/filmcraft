@@ -41,6 +41,10 @@ pub struct SequenceHistory {
     /// immutable version graph remains the authority for its proposed picture.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assembly_audits: BTreeMap<String, AssemblyAudit>,
+    /// A committed choice is durable even if its host-side finish-record mirror
+    /// fails, or the editor undoes the cut. Never dropped as optional view data.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fit_pick_records: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -60,11 +64,16 @@ impl SequenceHistory {
             .chain(self.versions.keys())
             .chain(self.follow_records.keys())
             .chain(self.assembly_audits.keys())
+            .chain(self.fit_pick_records.keys())
             .collect::<std::collections::BTreeSet<_>>()
             .len()
     }
     pub fn is_empty(&self) -> bool {
-        self.floors.is_empty() && self.versions.is_empty() && self.follow_records.is_empty() && self.assembly_audits.is_empty()
+        self.floors.is_empty()
+            && self.versions.is_empty()
+            && self.follow_records.is_empty()
+            && self.assembly_audits.is_empty()
+            && self.fit_pick_records.is_empty()
     }
     pub fn high_water(&self, key: &str, current: u64) -> u64 {
         current.max(self.floors.get(key).copied().unwrap_or(0)).max(self.versions.get(key).and_then(|v| v.last_key_value()).map(|(v, _)| *v).unwrap_or(0))
@@ -80,6 +89,7 @@ impl SequenceHistory {
                 && !self.versions.contains_key(&key)
                 && !self.follow_records.contains_key(&key)
                 && !self.assembly_audits.contains_key(&key)
+                && !self.fit_pick_records.contains_key(&key)
                 && self.namespaces() >= MAX_HISTORY_KEYS)
         {
             return Err("native version floor capacity exceeded".into());
@@ -97,6 +107,7 @@ impl SequenceHistory {
             && !self.floors.contains_key(&key)
             && !self.follow_records.contains_key(&key)
             && !self.assembly_audits.contains_key(&key)
+            && !self.fit_pick_records.contains_key(&key)
             && self.namespaces() >= MAX_HISTORY_KEYS
         {
             return Err("native version namespace capacity exceeded".into());
@@ -131,12 +142,47 @@ impl SequenceHistory {
         }
         Ok(())
     }
+    /// Rows retain Poema's schema-2 choice semantics; native history owns the
+    /// durable publication, not the ranking or the proposed source windows.
+    pub fn validate_fit_pick_entries(key: &str, entries: &[serde_json::Value]) -> Result<(), String> {
+        let (project, sequence) = key.split_once('|').ok_or("invalid fit-pick namespace")?;
+        if Self::key(project, sequence)? != key || entries.len() > 256 || serde_json::to_vec(entries).map_err(|e| e.to_string())?.len() > 1048576 {
+            return Err("native fit-pick receipt capacity exceeded".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for row in entries {
+            let id = row["id"].as_str().ok_or("fit-pick receipt needs an id")?;
+            if !identifier(id)
+                || !id.starts_with("fr_")
+                || !ids.insert(id)
+                || row["schema"].as_u64() != Some(2)
+                || row["via"].as_str() != Some("candidate-pick")
+                || row["kind"].as_str() != Some("pick")
+                || row["op"].as_str() != Some("fit_window")
+                || row["class"].as_str() != Some("taste")
+                || row["train"].as_bool() != Some(true)
+                || row["source"]["timeline_id"].as_str() != Some(sequence)
+                || row["proposal"]["sequence"].as_str() != Some(sequence)
+                || row["result"]["version"].as_u64().is_none_or(|v| v > MAX_EDITORIAL_VERSION)
+                || !matches!(row["provenance"]["by"].as_str(), Some("human" | "agent"))
+                || row["proposal"]["candidates"].as_array().is_none_or(|c| c.is_empty() || c.len() > 3)
+                || row["result"]["chosen"].as_u64().is_none_or(|v| v >= row["proposal"]["candidates"].as_array().map_or(0, Vec::len) as u64)
+                || row["before"].as_array().is_none_or(|v| v.len() != 1)
+                || row["after"].as_array().is_none_or(|v| v.len() != 1)
+                || row.as_object().is_none_or(|o| o.len() > 32)
+            {
+                return Err("invalid native fit-pick receipt identity or policy".into());
+            }
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.namespaces() > MAX_HISTORY_KEYS
             || self.floors.len() > MAX_HISTORY_KEYS
             || self.versions.len() > MAX_HISTORY_KEYS
             || self.follow_records.len() > MAX_HISTORY_KEYS
             || self.assembly_audits.len() > MAX_HISTORY_KEYS
+            || self.fit_pick_records.len() > MAX_HISTORY_KEYS
             || self.versions.values().map(|v| v.len()).sum::<usize>() > MAX_SEQUENCE_VERSIONS
         {
             return Err("native history namespace bound exceeded".into());
@@ -153,6 +199,15 @@ impl SequenceHistory {
                 return Err("invalid native follow namespace".into());
             }
             Self::validate_follow_entries(entries)?;
+        }
+        let mut fit_ids = std::collections::BTreeSet::new();
+        for (key, entries) in &self.fit_pick_records {
+            Self::validate_fit_pick_entries(key, entries)?;
+            for row in entries {
+                if !fit_ids.insert(row["id"].as_str().ok_or("missing fit-pick id")?) {
+                    return Err("duplicate native fit-pick id across sequences".into());
+                }
+            }
         }
         for (key, audit) in &self.assembly_audits {
             let (project, sequence) = key.split_once('|').ok_or("invalid native assembly namespace")?;
