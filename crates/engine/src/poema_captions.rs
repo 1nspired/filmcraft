@@ -45,6 +45,15 @@ struct State {
     origin: Option<String>,
     tracks: BTreeMap<String, BTreeMap<String, Alias>>,
 }
+fn same_alias(a: &Alias, b: &Alias) -> bool {
+    let fields: BTreeSet<_> = a.fields.iter().collect();
+    fields.len() == a.fields.len()
+        && fields == b.fields.iter().collect::<BTreeSet<_>>()
+        && a.props == b.props
+        && a.basis_start == b.basis_start
+        && a.basis_end == b.basis_end
+        && a.basis_text == b.basis_text
+}
 fn tick(v: &str) -> Result<Tick> {
     let n = v.parse::<i64>().map_err(|_| bad(CMD, "need canonical caption tick strings"))?;
     if n.to_string() != v || !(0..=Tick::MAX.0).contains(&n) {
@@ -145,8 +154,13 @@ fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
                         && c.speaker.is_none()
                         && c.cue_id.is_none()
                         && c.settings.is_empty()
-                        && prior.as_ref().and_then(|s| s.tracks.get(&row.track.to_string())).and_then(|m| m.get(&c.id.0.to_string())) == Some(&alias)
+                        && prior
+                            .as_ref()
+                            .and_then(|s| s.tracks.get(&row.track.to_string()))
+                            .and_then(|m| m.get(&c.id.0.to_string()))
+                            .is_some_and(|old| same_alias(old, &alias))
                 });
+                let alias = same.and_then(|c| prior.as_ref()?.tracks.get(&row.track.to_string())?.get(&c.id.0.to_string())).cloned().unwrap_or(alias);
                 let id = same.map(|c| c.id).unwrap_or_else(|| ClipId(p.alloc_id()));
                 captions.push(Caption { id, start, duration: end - start, text: text.clone(), speaker: None, cue_id: None, settings: String::new() });
                 aliases.insert(id.0.to_string(), alias);
@@ -281,7 +295,12 @@ mod tests {
         let before = s.project.clone();
         let ids: Vec<_> = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions.iter().map(|c| c.id).collect();
         let depth = s.history.undo.len();
-        s.execute("poema.replaceCaptions", request).unwrap();
+        s.execute("poema.replaceCaptions", request.clone()).unwrap();
+        let mut reordered = request;
+        for cue in reordered["tracks"][0]["cues"].as_array_mut().unwrap() {
+            cue["fields"].as_array_mut().unwrap().reverse();
+        }
+        s.execute("poema.replaceCaptions", reordered).unwrap();
         assert_eq!(*s.project, *before);
         assert_eq!(s.history.undo.len(), depth);
         s.execute("poema.replaceCaptions", json!({"tracks":[{"track":track,"cues":[cue(0,2,"first"),cue(4,8,"changed")]}]})).unwrap();
