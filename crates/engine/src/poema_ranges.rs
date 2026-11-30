@@ -17,6 +17,8 @@ struct Intent {
     start: String,
     end: String,
     ripple: bool,
+    #[serde(default)]
+    source_precision: bool,
 }
 fn tick(raw: &str) -> Result<Tick> {
     let n = raw.parse::<i64>().map_err(|_| bad(CMD, "need canonical nonnegative ticks"))?;
@@ -135,7 +137,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                     || original.speed != 1.0
                     || original.reverse
                     || original.frame_hold.is_some()
-                    || original.source_end_offset != Tick::ZERO
+                    || (!intent.source_precision && original.source_end_offset != Tick::ZERO)
+                    || original.source_end_offset.0.unsigned_abs() > 508032
                     || !original.source_channels.is_empty()
                     || original.audio_stream != 0
                     || original.effects.iter().any(|e| e.is_animated())

@@ -155,3 +155,47 @@ fn bad_ranges_and_late_locked_tracks_leave_project_history_allocator_and_journal
     assert_eq!(s.project, before);
     assert_eq!(s.history.undo.len(), depth);
 }
+
+// A speech cut can retain sub-microsecond source precision independently of
+// its frame-based record duration. The default range contract stays strict.
+#[test]
+fn saved_source_precision_is_opt_in_bounded_native_and_undoable() {
+    for residual in [-508032, -1, 1, 508032, 508033] {
+        let (mut s, v, a) = fixture();
+        let seq = s.state.active_sequence.unwrap();
+        let mut p = (*s.project).clone();
+        for id in [v, a] {
+            p.sequence_mut(seq).unwrap().find_item_mut(ClipId(id)).unwrap().1.source_end_offset = Tick(residual);
+        }
+        s.project = Arc::new(p);
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let params = json!({"start":TICKS_PER_SECOND.to_string(),"end":(2*TICKS_PER_SECOND).to_string(),"ripple":true});
+        assert!(s.execute("poema.exciseRange", params.clone()).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        let mut opted = params;
+        opted["sourcePrecision"] = json!(true);
+        if residual == 508033 {
+            assert!(s.execute("poema.exciseRange", opted).is_err());
+            assert_eq!(s.project, before);
+            assert_eq!(s.history.undo.len(), depth);
+        } else {
+            let receipt = s.execute("poema.exciseRange", opted).unwrap();
+            assert_eq!(receipt["fragments"].as_array().unwrap().len(), 4);
+            let q = s.project.sequence(seq).unwrap();
+            for original in [v, a] {
+                let rows = receipt["fragments"].as_array().unwrap().iter().filter(|r| r["original"] == original).collect::<Vec<_>>();
+                let first = q.find_item(ClipId(rows[0]["clip"].as_u64().unwrap())).unwrap().1;
+                let second = q.find_item(ClipId(rows[1]["clip"].as_u64().unwrap())).unwrap().1;
+                assert_eq!(first.start, Tick::ZERO);
+                assert_eq!(first.duration, Tick(TICKS_PER_SECOND));
+                assert_eq!(second.start, Tick(TICKS_PER_SECOND));
+                assert_eq!(second.source_in, Tick(2 * TICKS_PER_SECOND));
+                assert_eq!(second.source_out(), Tick(4 * TICKS_PER_SECOND + residual));
+            }
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project, before);
+        }
+    }
+}

@@ -262,3 +262,18 @@ never in editorial annotations. The command uses existing extension fields and
 does not advance upstream or Poema file-format versions. Captions, transitions,
 retiming, source tails, mapping and clip automation require their combined proof.
 Original synthetic fixtures are by @1nspired; no client film is used.
+
+### Speech-derived source precision
+
+`poema.exciseRange` keeps its zero-source-tail requirement by default. Its
+explicit `sourcePrecision` intent admits only normal-speed source-tail residuals
+within two microseconds, for the saved nine-decimal camera/six-decimal recorder
+clock of Story Draft. Records remain exact sequence frames. The native edit
+algebra cuts geometry; the registered `poema.setImportedSourceRange` command
+settles requested source edges without replacing a timeline. Both commands use
+clone/check, journal and Undo. Larger residuals still refuse before publication.
+
+The optional schema-1 clip annotation `source_precision: true` is presentation
+only: it formats actual native ticks at camera saved precision. It contains no
+source boundary or alternate geometry. The original source/carrier fields,
+canonical links and all upstream schema numbers are unchanged.
