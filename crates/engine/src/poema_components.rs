@@ -23,7 +23,7 @@ struct Intent {
     source_out: String,
     duration_frames: Option<u64>,
     /// Saved-audio record clock, independent of its exact source edges.
-    record_duration: Option<String>,
+    record_end: Option<String>,
     #[serde(default = "normal_speed")]
     speed_milli: u16,
     start: Option<String>,
@@ -283,8 +283,8 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
     if !i.video && !i.audio || !(100..=4000).contains(&i.speed_milli) || i.audio && i.speed_milli != 1000 || i.channels.len() > 2 {
         return Err(bad(CMD, "need a proved picture/audio component mode and normal-speed sound"));
     }
-    if i.record_duration.is_some() && (i.video || !i.audio || i.duration_frames.is_some() || i.clock.is_some()) {
-        return Err(bad(CMD, "recordDuration requires the explicit normal-speed audio-only saved-clock profile"));
+    if i.record_end.is_some() && (i.video || !i.audio || i.duration_frames.is_some() || i.clock.is_some()) {
+        return Err(bad(CMD, "recordEnd requires the explicit normal-speed audio-only saved-clock profile"));
     }
     let source_in = tick(&i.source_in)?;
     let source_out = tick(&i.source_out)?;
@@ -335,14 +335,6 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
                 return Err(bad(CMD, "picture source residual exceeds one source frame"));
             }
             d
-        } else if let Some(text) = &i.record_duration {
-            let d = tick(text)?;
-            if d <= Tick::ZERO || (d.0 % rate.frame_duration().0 != 0 && d.0 % 254016 != 0)
-                || source_in.0 % 254016 != 0 || source_out.0 % 254016 != 0
-                || (i128::from((source_out-source_in).0)-i128::from(d.0)).abs() > 508032 {
-                return Err(bad(CMD, "saved-audio recordDuration needs frame-or-six-decimal ticks and source discrepancy within two microseconds"));
-            }
-            d
         } else {
             source_out - source_in
         };
@@ -371,9 +363,19 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
         if i.video && rate.snap_nearest(start) != start {
             return Err(bad(CMD, "picture start must be on the sequence frame grid"));
         }
-        if i.record_duration.is_some() && start.0 % rate.frame_duration().0 != 0 && start.0 % 254016 != 0 {
+        if i.record_end.is_some() && start.0 % rate.frame_duration().0 != 0 && start.0 % 254016 != 0 {
             return Err(bad(CMD, "saved-audio start needs frame-or-six-decimal ticks"));
         }
+        let duration = if let Some(text) = &i.record_end {
+            let end=tick(text)?;
+            let d=end-start;
+            if end<=start || (end.0 % rate.frame_duration().0 != 0 && end.0 % 254016 != 0)
+                || source_in.0 % 254016 != 0 || source_out.0 % 254016 != 0
+                || (i128::from((source_out-source_in).0)-i128::from(d.0)).abs() > 508032 {
+                return Err(bad(CMD,"saved-audio recordEnd needs frame-or-six-decimal edges and source discrepancy within two microseconds"));
+            }
+            d
+        } else { duration };
         plus(start, duration)?;
         if i.video {
             for c in q.video_tracks[0].items.iter_mut().skip(at) {
