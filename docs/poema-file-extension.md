@@ -316,3 +316,27 @@ the existing source-tail law. Mixed frame/saved-six edges can have a duration
 on neither grid; preserving both edges prevents new microsecond overlaps.
 The omitted option is unchanged. This is a command intent using existing
 native source offsets, not a new file field or schema/extension version.
+
+### Immutable historical selection
+
+`agent.checkoutVersion` and `agent.restoreVersion` select an existing graph from
+the native essential version archive. Callers send a native sequence/version
+address and read ticket; restore adds a bounded human audit stamp, never a
+replacement timeline. Checkout keeps the archive and selects its exact cut.
+Restore allocates a fresh native version even after Undo and preserves all
+previous snapshots. Both are checked on a clone and enter native Undo once.
+A no-op checkout does not create history. Current catalog name/bin/style and
+pending-proposal pointer stay live; an optional document title is historical.
+Selecting the held proposal is refused, as are an unarchived current cut or a
+changed media/settings context. No current source is replaced to fit history.
+
+This uses the existing graph archive, version allocator and metadata. It adds no
+file-format field or schema/extension version. The existing Unix-only managed
+file rule is unchanged; this does not implement Windows leases.
+
+For an imported cut whose catalog record is not initialized, the historical
+selection may include a bounded catalog seed. The existing native record
+command validates that seed on a private clone inside the same publication.
+It never replaces an existing record or accepts geometry; a no-op checkout
+still changes nothing. Document titles stay historical while display names,
+bins and style keep their current meaning.
