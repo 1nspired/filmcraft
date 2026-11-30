@@ -406,6 +406,77 @@ fn document_title(item: &filmcraft_project::ProjectItem) -> Result<Option<String
 fn same_cut(a: &filmcraft_project::ProjectItem, b: &filmcraft_project::ProjectItem) -> Result<bool> {
     Ok(a.kind == b.kind && a.metadata.get(crate::poema_metadata::KEY) == b.metadata.get(crate::poema_metadata::KEY) && document_title(a)? == document_title(b)?)
 }
+// Project ids share one allocator. Restoring an old graph must neither reuse
+// an id already live elsewhere nor leave the allocator behind restored ids.
+fn sequence_owned_ids(q: &filmcraft_project::Sequence) -> std::collections::BTreeSet<u64> {
+    let mut ids = std::collections::BTreeSet::new();
+    ids.extend(q.markers.iter().map(|m| m.id.0));
+    for track in q.all_tracks().chain(&q.submix_tracks) {
+        ids.insert(track.id.0);
+        for clip in &track.items {
+            ids.insert(clip.id.0);
+            ids.extend(clip.link.into_iter().chain(clip.group));
+            ids.extend(clip.markers.iter().map(|m| m.id.0));
+        }
+        ids.extend(track.transitions.iter().map(|t| t.id.0));
+    }
+    for track in &q.caption_tracks {
+        ids.insert(track.id.0);
+        ids.extend(track.captions.iter().map(|c| c.id.0));
+    }
+    ids
+}
+fn historical_identity_check(project: &Project, id: ItemId, selected: &filmcraft_project::ProjectItem) -> Result<()> {
+    let ItemKind::Sequence(q) = &selected.kind else {
+        return Err(bad(CMD, "archived native target is not a sequence"));
+    };
+    let existing = project.sequence(id).map(sequence_owned_ids).unwrap_or_default();
+    let wanted: std::collections::BTreeSet<_> = sequence_owned_ids(q).difference(&existing).copied().collect();
+    let mut outside = std::collections::BTreeSet::new();
+    let mut bins = vec![&project.root];
+    while let Some(bin) = bins.pop() {
+        outside.insert(bin.id.0);
+        for child in &bin.children {
+            match child {
+                filmcraft_project::BinEntry::Bin(child) => bins.push(child),
+                filmcraft_project::BinEntry::Item(id) => {
+                    outside.insert(id.0);
+                }
+            }
+        }
+    }
+    outside.extend(project.search_bins.iter().map(|b| b.id.0));
+    outside.extend(project.transcripts.keys().chain(project.source_graphics.keys()).chain(project.narrations.keys()).map(|id| id.0));
+    outside.extend(project.luts.iter().filter_map(|l| l.id.strip_prefix("lut")?.parse::<u64>().ok()));
+    for (other, item) in &project.items {
+        outside.insert(other.0);
+        outside.insert(item.id.0);
+        if *other == id {
+            continue;
+        }
+        match &item.kind {
+            ItemKind::Sequence(q) => outside.extend(sequence_owned_ids(q)),
+            ItemKind::Media(m) => outside.extend(m.markers.iter().map(|m| m.id.0)),
+            ItemKind::Subclip { parent, .. } => {
+                outside.insert(parent.0);
+            }
+            _ => {}
+        }
+    }
+    if !wanted.is_disjoint(&outside) {
+        return Err(bad(CMD, "historical native identities collide with live state outside this sequence; remapping proof is required before restoration"));
+    }
+    Ok(())
+}
+pub(crate) fn check_identity(s: &mut Session, p: &Value) -> Result<Value> {
+    let r: VersionRead = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let target = archived(s, &r)?;
+    let selected = target.snapshot.item(target.native_sequence).ok_or_else(|| bad(CMD, "archived sequence missing"))?;
+    let result = historical_identity_check(&s.project, ItemId(r.sequence), selected);
+    Ok(
+        json!({"protocol":1,"sequence":r.sequence.to_string(),"version":r.version,"revision":s.revision,"supported":result.is_ok(),"reason":result.err().map(|e|e.to_string())}),
+    )
+}
 fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     const SELECT: &str = "agent.selectVersion";
     crate::agent_bridge::guard(s, p, SELECT)?;
@@ -436,6 +507,7 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     {
         return Err(bad(SELECT, "historical nested-sequence dependencies need their own restoration proof"));
     }
+    historical_identity_check(&s.project, id, selected)?;
     let mut live = (*s.project).clone();
     if let Some(seed) = &r.catalog {
         if current.metadata.contains_key(crate::poema_sequences::RECORD_KEY) {
@@ -521,6 +593,11 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             map.insert("document_title".into(), title);
         }
         destination.metadata.insert(crate::poema_sequences::RECORD_KEY.into(), serde_json::to_string(&record).map_err(|e| bad(SELECT, e.to_string()))?);
+    }
+    live.next_id =
+        live.next_id.max(target.snapshot.next_id).max(live.max_id().checked_add(1).ok_or_else(|| bad(SELECT, "restored native identity space exhausted"))?);
+    if live.next_id > Project::MAX_NEXT_ID {
+        return Err(bad(SELECT, "restored native identity allocator exceeds its project bound"));
     }
     for item in live.sequences() {
         if let ItemKind::Sequence(q) = &item.kind {

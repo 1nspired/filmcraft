@@ -608,3 +608,124 @@ fn agent_history_missing_empty_oversized_or_foreign_author_reason_is_refused_wit
         assert_eq!(s.history.undo.len(), depth);
     }
 }
+
+// Original higher-id fixture: change an existing native instance through the
+// checked editor layer and archive it, then undo that edit while retaining history.
+fn future_identity_fixture(s: &mut Session, id: filmcraft_project::ItemId) -> Arc<filmcraft_project::Project> {
+    let mut future = (*s.project).clone();
+    let allocated = filmcraft_project::ClipId(future.alloc_id());
+    if let filmcraft_project::ItemKind::Sequence(q) = &mut future.item_mut(id).unwrap().kind {
+        let q = Arc::make_mut(q);
+        let old = q.video_tracks[0].items[0].id;
+        q.video_tracks[0].items[0].id = allocated;
+        for transition in &mut q.video_tracks[0].transitions {
+            if transition.from == Some(old) {
+                transition.from = Some(allocated);
+            }
+            if transition.to == Some(old) {
+                transition.to = Some(allocated);
+            }
+        }
+    }
+    let item = future.item_mut(id).unwrap();
+    let mut meta: Value = serde_json::from_str(&item.metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = json!(3);
+    item.metadata.insert(crate::poema_metadata::KEY.into(), serde_json::to_string(&meta).unwrap());
+    let future = Arc::new(future);
+    let history = poema_versions::captured_follows(s, &future, &[id]).unwrap();
+    let copy = future.clone();
+    s.edit("Original new-instance identity fixture", move |p, _| {
+        *p = (*copy).clone();
+        Ok(())
+    })
+    .unwrap();
+    s.sequence_history = history;
+    s.execute("edit.undo", json!({})).unwrap();
+    future
+}
+#[test]
+fn historical_checkout_and_restore_preserve_future_identity_allocator_after_editor_undo() {
+    for restore in [false, true] {
+        let mut s = session();
+        let id = s.state.active_sequence.unwrap();
+        hold(&mut s);
+        decision(&mut s, "agent.approveHeld");
+        let before = s.project.clone();
+        let future = future_identity_fixture(&mut s, id);
+        assert_eq!(s.project, before);
+        assert!(future.next_id > before.next_id);
+        let project = s.project.clone();
+        let history = s.sequence_history.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        let status = s.execute("poema.checkVersionIdentity", json!({"sequence":id.0,"version":3})).unwrap();
+        assert_eq!(status["supported"], true);
+        assert_eq!(s.project, project);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+        select_native_version(&mut s, id, 3, restore);
+        assert_eq!(s.project.item(id).unwrap().kind, future.item(id).unwrap().kind);
+        assert!(s.project.next_id >= future.next_id);
+        assert!(s.project.next_id > s.project.max_id());
+        let after = s.project.clone();
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *s.project);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+    }
+}
+#[test]
+fn historical_introduced_identity_collision_is_inspected_and_refused_before_any_prefix() {
+    for restore in [false, true] {
+        let mut s = session();
+        let id = s.state.active_sequence.unwrap();
+        let settings = s.active_sequence().unwrap().settings.clone();
+        let mut other = None;
+        s.edit("Original sibling fixture", |p, _| {
+            other = Some(p.new_sequence("Original sibling", settings, 1, 1, None));
+            Ok(())
+        })
+        .unwrap();
+        let other = other.unwrap();
+        hold(&mut s);
+        decision(&mut s, "agent.approveHeld");
+        let future = future_identity_fixture(&mut s, id);
+        let collider = s.project.next_id;
+        assert!(future.next_id > collider);
+        let source = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        s.edit("Original unrelated native allocation", move |p, _| {
+            let mut clip = source;
+            clip.id = filmcraft_project::ClipId(p.alloc_id());
+            if let filmcraft_project::ItemKind::Sequence(q) = &mut p.item_mut(other).unwrap().kind {
+                Arc::make_mut(q).video_tracks[0].items.push(clip);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = s.project.clone();
+        let history = s.sequence_history.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        let status = s.execute("poema.checkVersionIdentity", json!({"sequence":id.0,"version":3})).unwrap();
+        assert_eq!(status["supported"], false);
+        assert!(status["reason"].as_str().unwrap().contains("collide"));
+        assert_eq!(s.project, before);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+        let read = s.execute("agent.document", json!({})).unwrap();
+        let mut params = json!({"token":read["token"],"sequence":id.0,"version":3});
+        if restore {
+            params["stamp"] = json!({"created":"now","diff":{"author":"human","restored_from":3}});
+        }
+        let error = s.execute(if restore { "agent.restoreVersion" } else { "agent.checkoutVersion" }, params).unwrap_err();
+        assert!(error.to_string().contains("collide"));
+        assert_eq!(s.project, before);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+}
