@@ -372,3 +372,30 @@ legacy timeline/version pointers remain frozen. A missing drive blocks work;
 cleanup of known private preview ids waits for verified owner/drive checks; a
 blocked runtime first requires explicit reconciliation. No edit is replayed and
 the drive guard is never bypassed.
+
+## Film-wide defaults and empty clocks (Poema extension v11)
+
+The optional project `poema_film_format` holds the owning Poema project id and
+bounded, exact JSON for fps, width, height and optional aspect. It is essential
+snapshot/Undo data, never an upstream project preference or a host-side second
+writer. Only files containing it in live or archived state require extension
+v11; older/plain files retain their previous encoding. The field is removed
+from the upstream core section. Missing, foreign, downgraded or untagged state
+refuses rather than silently dropping it. Upstream schema numbers and craft-libs
+are unchanged; upstream FilmCraft refuses the mandatory Poema extension tag.
+
+`poema.setFilmFormat` changes defaults and all differing empty-sequence clocks
+through the ordinary clone/check, history, journal and Undo path as one edit.
+Occupied cuts keep their exact clock, picture, sound, carriers and metadata.
+A caption-bearing cut is occupied. Native rational clocks follow the existing
+Poema timebase; source times are never conformed by a format request. Historical
+sequence readers take the current film defaults without changing their archived
+sequence clock or graph. No new file lease behavior is introduced: managed
+files remain Unix-only until Windows leases have their own proof.
+
+Changing the canvas of an occupied film remains explicitly refused before any
+write. Its shared playback/export/historical-render default needs a separate
+whole rendering proof; changing an empty film's canvas is supported. An
+uncommitted standard-agent cut must be completed or discarded before a film
+format transaction. This command does not activate a film or change the default
+backend. Fixtures are original synthetic data by @1nspired.

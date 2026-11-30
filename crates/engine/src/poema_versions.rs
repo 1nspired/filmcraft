@@ -356,7 +356,11 @@ fn archived(s: &Session, r: &VersionRead) -> Result<Arc<SequenceVersion>> {
 }
 fn reader(s: &Session, v: &SequenceVersion) -> Session {
     let mut read = Session::new(s.services.clone());
-    read.project = v.snapshot.clone();
+    // Film defaults follow the live project, like Poema's film-wide settings;
+    // the archived sequence keeps its own exact clock and immutable cut.
+    let mut project = (*v.snapshot).clone();
+    project.poema_film_format = s.project.poema_film_format.clone();
+    read.project = Arc::new(project);
     read.state.active_sequence = Some(v.native_sequence);
     read.media = s.media.clone();
     read.prefs = s.prefs.clone();
