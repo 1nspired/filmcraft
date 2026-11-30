@@ -340,3 +340,5 @@ command validates that seed on a private clone inside the same publication.
 It never replaces an existing record or accepts geometry; a no-op checkout
 still changes nothing. Document titles stay historical while display names,
 bins and style keep their current meaning.
+
+Agent historical restore can carry the existing editorial root restored_from and a bounded, nonempty restore_reason in its agent-authored diff. Core still takes geometry from its immutable archive, clones and checks before publication, allocates above reserved history and owns Undo. No new persisted field or format version is introduced. Poema must run its unchanged transcript/caption/provisional policy before this command; the initial admitted host profile refuses if those policies would alter the archived cut. This is tool-context support, not a claim that the standard AgentRun lifecycle has been ported.

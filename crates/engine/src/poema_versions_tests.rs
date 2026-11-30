@@ -552,3 +552,59 @@ fn historical_selection_initializes_imported_catalog_inside_the_same_checked_pub
     );
     assert_eq!(s.project, old);
 }
+
+#[test]
+fn reasoned_agent_history_restore_keeps_the_native_graph_and_records_append_only_reasoned_audit() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let target = archive.versions["p_versions|q_original"][&1].snapshot.item(id).unwrap().kind.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let result=s.execute("agent.restoreVersion",json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"2026-11-30T00:00:05Z","diff":{"author":"agent","restored_from":1,"restore_reason":"The editor requested the earlier cut."}}})).unwrap();
+    assert_eq!(result["version"], 3);
+    assert_eq!(s.project.item(id).unwrap().kind, target);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    assert_eq!(meta["root"]["author"], "agent");
+    assert_eq!(meta["root"]["restored_from"], 1);
+    assert_eq!(meta["root"]["diff"]["restore_reason"], "The editor requested the earlier cut.");
+    assert!(meta["fields"].as_array().unwrap().contains(&json!("restored_from")));
+    for (version, graph) in &archive.versions["p_versions|q_original"] {
+        assert_eq!(&s.sequence_history.versions["p_versions|q_original"][version], graph);
+    }
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    let reopened = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(reopened.project, *s.project);
+    assert_eq!(reopened.history, *s.sequence_history);
+}
+#[test]
+fn agent_history_missing_empty_oversized_or_foreign_author_reason_is_refused_without_prefix() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    for diff in [
+        json!({"author":"agent","restored_from":1}),
+        json!({"author":"agent","restored_from":1,"restore_reason":"  "}),
+        json!({"author":"agent","restored_from":1,"restore_reason":"x".repeat(4097)}),
+        json!({"author":"unknown","restored_from":1,"restore_reason":"editor request"}),
+    ] {
+        let read = s.execute("agent.document", json!({})).unwrap();
+        assert!(s.execute("agent.restoreVersion", json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"now","diff":diff}})).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+}

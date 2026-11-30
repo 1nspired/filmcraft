@@ -412,7 +412,7 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     let r: SelectVersion = serde_json::from_value(p.clone()).map_err(|e| bad(SELECT, e.to_string()))?;
     let _ = &r.token;
     if restore != r.stamp.is_some() {
-        return Err(bad(SELECT, "restore requires its bounded human audit stamp; checkout never accepts a stamp"));
+        return Err(bad(SELECT, "restore requires its bounded audit stamp; checkout never accepts a stamp"));
     }
     let id = ItemId(r.sequence);
     let a = required(&s.project, id)?;
@@ -475,19 +475,25 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             || stamp.created.len() > 128
             || stamp.created.chars().any(char::is_control)
             || !stamp.diff.is_object()
-            || stamp.diff["author"] != "human"
+            || !matches!(stamp.diff["author"].as_str(), Some("human" | "agent"))
+            || (stamp.diff["author"] == "agent"
+                && !stamp.diff["restore_reason"].as_str().is_some_and(|reason| !reason.trim().is_empty() && reason.len() <= 4096))
             || stamp.diff["restored_from"].as_u64() != Some(r.version)
             || crate::native_document::bounded_json(&stamp.diff)?.len() > 32768
         {
-            return Err(bad(SELECT, "restore audit must name its original version and human author within the metadata bound"));
+            return Err(bad(SELECT, "restore audit must name its original version and human or reasoned agent author within the metadata bound"));
         }
         let next = s.sequence_history.next_version(&key, a.version).map_err(|e| bad(SELECT, e))?;
         meta["root"]["version"] = json!(next);
         meta["root"]["created"] = json!(stamp.created);
-        meta["root"]["author"] = json!("human");
+        let agent = stamp.diff["author"] == "agent";
+        meta["root"]["author"] = stamp.diff["author"].clone();
+        if agent {
+            meta["root"]["restored_from"] = json!(r.version);
+        }
         meta["root"]["diff"] = stamp.diff;
         let fields = meta["fields"].as_array_mut().ok_or_else(|| bad(SELECT, "editorial fields missing"))?;
-        for field in ["version", "created", "author", "diff"] {
+        for field in ["version", "created", "author", "diff"].into_iter().chain(agent.then_some("restored_from")) {
             if !fields.iter().any(|v| v == field) {
                 fields.push(json!(field));
             }
