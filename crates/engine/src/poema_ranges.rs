@@ -39,6 +39,16 @@ fn saved_offset(n: i128) -> Result<String> {
     }
     Ok(value.to_string())
 }
+// The saved audio record clock is the existing settleRecord law: retain a
+// nearby sequence edge, otherwise keep six decimal seconds. Camera records
+// remain whole frames. Only the explicit speech precision profile uses it.
+fn saved_record(raw: Tick, rate: filmcraft_time::FrameRate) -> Result<Tick> {
+    let edge = rate.snap_nearest(raw);
+    if (raw.0 - edge.0).abs() < 254016 {
+        return Ok(edge);
+    }
+    Ok(Tick((six(raw.seconds())? * 254016000000.0).round() as i64))
+}
 #[derive(Clone)]
 struct Fragment {
     original: u64,
@@ -111,7 +121,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         if q.program_extent != Some(filmcraft_project::ProgramExtentPolicy::Poema) || q.all_tracks().map(|t| t.items.len()).sum::<usize>() > 512 {
             return Err(bad(CMD, "need bounded Poema programme extent"));
         }
-        let frame = q.settings.frame_rate.frame_duration();
+        let rate = q.settings.frame_rate;
+        let frame = rate.frame_duration();
         if b <= a || a.0 % frame.0 != 0 || b.0 % frame.0 != 0 || b > q.duration() {
             return Err(bad(CMD, "need whole-frame range within programme"));
         }
@@ -132,8 +143,11 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
             }
             let originals = std::mem::take(&mut track.items);
             for original in originals {
-                if original.start.0 % frame.0 != 0
-                    || original.duration.0 % frame.0 != 0
+                if ((original.start.0 % frame.0 != 0 || original.duration.0 % frame.0 != 0)
+                    && (!intent.source_precision
+                        || track.kind != TrackKind::Audio
+                        || (original.start.0 % frame.0 != 0 && original.start.0 % 254016 != 0)
+                        || (original.duration.0 % frame.0 != 0 && original.duration.0 % 254016 != 0)))
                     || original.speed != 1.0
                     || original.reverse
                     || original.frame_hold.is_some()
@@ -156,6 +170,12 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                     }
                     if intent.ripple && piece.start >= b {
                         piece.start -= range.duration;
+                    }
+                    if intent.source_precision && track.kind == TrackKind::Audio {
+                        let source_out = piece.source_out();
+                        piece.start = saved_record(piece.start, rate)?;
+                        piece.duration = saved_record(piece.duration, rate)?;
+                        piece.set_source_out(source_out);
                     }
                     fragments.push(Fragment { original: original.id.0, old_start, old_end, clip: piece.id });
                     track.items.push(piece);

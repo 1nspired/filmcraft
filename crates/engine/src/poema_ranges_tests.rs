@@ -199,3 +199,39 @@ fn saved_source_precision_is_opt_in_bounded_native_and_undoable() {
         }
     }
 }
+
+#[test]
+fn saved_audio_record_precision_stays_independent_of_camera_frames() {
+    for rate in [filmcraft_time::FrameRate::FPS_24, filmcraft_time::FrameRate::FPS_23_976, filmcraft_time::FrameRate::FPS_59_94] {
+        let (mut s, _, audio) = fixture();
+        let seq = s.state.active_sequence.unwrap();
+        let mut p = (*s.project).clone();
+        let q = p.sequence_mut(seq).unwrap();
+        q.settings.frame_rate = rate;
+        // Records of the camera stay on this sequence's grid; this synthetic
+        // independent recording keeps its constructor's saved milliseconds.
+        q.video_tracks[0].items[0].duration = rate.tick_of(96);
+        let a = q.find_item_mut(ClipId(audio)).unwrap().1;
+        a.duration = Tick(4379 * TICKS_PER_SECOND / 1000);
+        s.project = Arc::new(p);
+        let before = s.project.clone();
+        let (start, end) = (rate.tick_of(31), rate.tick_of(34));
+        let raw = 4379.0 / 1000.0 - end.seconds();
+        let edge = rate.snap_nearest(Tick((raw * TICKS_PER_SECOND as f64).round() as i64));
+        let expected = if (raw - edge.seconds()).abs() < 1e-6 {
+            edge
+        } else {
+            Tick((format!("{raw:.6}").parse::<f64>().unwrap() * TICKS_PER_SECOND as f64).round() as i64)
+        };
+        let receipt =
+            s.execute("poema.exciseRange", json!({"start":start.0.to_string(),"end":end.0.to_string(),"ripple":true,"sourcePrecision":true})).unwrap();
+        let rows = receipt["fragments"].as_array().unwrap().iter().filter(|r| r["original"] == audio).collect::<Vec<_>>();
+        let q = s.project.sequence(seq).unwrap();
+        let second = q.find_item(ClipId(rows[1]["clip"].as_u64().unwrap())).unwrap().1;
+        assert_eq!(second.start, start);
+        assert_eq!(second.duration, expected);
+        assert_eq!(second.source_out(), Tick(4379 * TICKS_PER_SECOND / 1000));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}

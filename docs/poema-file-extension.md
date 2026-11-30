@@ -268,7 +268,9 @@ Original synthetic fixtures are by @1nspired; no client film is used.
 `poema.exciseRange` keeps its zero-source-tail requirement by default. Its
 explicit `sourcePrecision` intent admits only normal-speed source-tail residuals
 within two microseconds, for the saved nine-decimal camera/six-decimal recorder
-clock of Story Draft. Records remain exact sequence frames. The native edit
+clock of Story Draft. Camera records remain exact sequence frames. Independent audio records use
+the existing saved-six `settleRecord` clock (retaining nearby sequence edges),
+with the source interval independently preserved. The native edit
 algebra cuts geometry; the registered `poema.setImportedSourceRange` command
 settles requested source edges without replacing a timeline. Both commands use
 clone/check, journal and Undo. Larger residuals still refuse before publication.
