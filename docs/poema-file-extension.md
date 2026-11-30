@@ -272,8 +272,11 @@ clock of Story Draft. Camera records remain exact sequence frames. Independent a
 the existing saved-six `settleRecord` clock (retaining nearby sequence edges),
 with the source interval independently preserved. The native edit
 algebra cuts geometry; the registered `poema.setImportedSourceRange` command
-settles requested source edges without replacing a timeline. Both commands use
-clone/check, journal and Undo. Larger residuals still refuse before publication.
+settles requested source edges without replacing a timeline. The source-range command retains its frame-conformed default; its explicit
+`sourcePrecision` audio intent admits only saved-six source points, frame/saved-six
+record clocks, normal speed and at most two microseconds of residual. Native
+geometry remains canonical; audio presentation settles the derived end to the
+existing saved-six view. Both commands use clone/check, journal and Undo. Larger residuals still refuse before publication.
 
 The optional schema-1 clip annotation `source_precision: true` is presentation
 only: it formats actual native ticks at camera saved precision. It contains no
