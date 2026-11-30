@@ -235,3 +235,28 @@ fn saved_audio_record_precision_stays_independent_of_camera_frames() {
         assert_eq!(s.project, before);
     }
 }
+
+#[test]
+fn speech_precision_uses_native_source_fades_without_inventing_editorial_continuations() {
+    let (mut s, _, audio) = fixture();
+    s.execute("poema.setAudioFades", json!({"clip":audio,"fadeIn":0.15,"fadeOut":0.25})).unwrap();
+    let before = s.project.clone();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let receipt = s
+        .execute("poema.exciseRange", json!({"start":rate.tick_of(31).0.to_string(),"end":rate.tick_of(34).0.to_string(),"ripple":true,"sourcePrecision":true}))
+        .unwrap();
+    let rows = receipt["fragments"].as_array().unwrap().iter().filter(|r| r["original"] == audio).collect::<Vec<_>>();
+    for (i, row) in rows.iter().enumerate() {
+        let c = s.project.sequence(seq).unwrap().find_item(ClipId(row["clip"].as_u64().unwrap())).unwrap().1;
+        assert!(c.effect("clip_audio_fades").is_none());
+        let w = AudioWindow::from_effect(c.effect("clip_audio_window").unwrap()).unwrap();
+        assert_eq!(w.input, if i == 0 { 0.15 } else { 0.0 });
+        assert_eq!(w.output, if i == 0 { 0.0 } else { 0.25 });
+        assert_eq!(w.in_source, c.source_in.seconds());
+        assert_eq!(w.out_source, c.source_out().seconds());
+        assert!(c.identity.as_ref().unwrap().annotations.is_empty());
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}

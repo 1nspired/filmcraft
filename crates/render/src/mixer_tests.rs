@@ -1175,3 +1175,53 @@ fn source_audio_window_matches_the_analytic_curve_and_survives_physical_cuts() {
         assert_eq!(r.mix(0, 4 * SR as usize), whole, "source anchors survive a physical split at speed {speed}");
     }
 }
+
+// Original synthetic sample-phase regressions by @1nspired. These guard the
+// declared continuous native source clock, independently of any file decoder.
+#[test]
+fn unity_speed_fractional_source_and_record_phases_are_interpolated_and_partition_invariant() {
+    fn signal(n: i64, _: usize) -> f32 {
+        (n.rem_euclid(17) as f32) / 32.0
+    }
+    for residual in [0, 254016, -254016] {
+        let mut r = Rig::new(&[signal]);
+        let item = &mut r.track(0).items[0];
+        item.start = Tick(376 * TICKS_PER_SECOND / (10 * SR)); // 37.6 samples at48k.
+        item.duration = Tick::from_units(100, SR);
+        item.source_in = Tick(657531000); //124.25 samples.
+        item.source_end_offset = Tick(residual);
+        let mixed = r.mix(37, 102);
+        for sizes in [&[1usize][..], &[7, 19][..], &[64][..]] {
+            assert_eq!(r.mix_cut(37, 102, sizes, None), mixed, "partition {sizes:?},residual{residual}");
+        }
+        for n in 37..139 {
+            let mut point = 124.25 + (n as f64 - 37.6);
+            if residual != 0 {
+                point = point.clamp(124.25, 224.25 + residual as f64 * 48000.0 / TICKS_PER_SECOND as f64 - 48000.0 / TICKS_PER_SECOND as f64);
+            }
+            let limit = (37.6 + 100.0_f64).floor() as i64;
+            let expected = if n >= limit {
+                0.0
+            } else {
+                let index = point.floor() as i64;
+                let fraction = (point - index as f64) as f32;
+                signal(index, 0) + (signal(index + 1, 0) - signal(index, 0)) * fraction
+            };
+            for channel in &mixed {
+                assert!(close(channel[(n - 37) as usize], expected, 1e-5), "sample{n}:{} vs{expected},residual{residual}", channel[(n - 37) as usize]);
+            }
+        }
+    }
+}
+#[test]
+fn fractional_negative_source_tail_keeps_the_last_sample_point_before_source_out() {
+    let mut r = Rig::new(&[dc]);
+    let item = &mut r.track(0).items[0];
+    item.duration = Tick::from_units(100, SR);
+    item.set_source_out(Tick::from_units(100, SR) - Tick(1323000)); //99.75 samples.
+    let result = r.mix(95, 10);
+    for channel in result {
+        assert!(channel[..5].iter().all(|v| close(*v, 0.5, 1e-6)));
+        assert!(channel[5..].iter().all(|v| *v == 0.0));
+    }
+}

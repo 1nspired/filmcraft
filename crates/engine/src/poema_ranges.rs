@@ -142,7 +142,7 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                 return Err(bad(CMD, "range track is locked"));
             }
             let originals = std::mem::take(&mut track.items);
-            for original in originals {
+            for mut original in originals {
                 if ((original.start.0 % frame.0 != 0 || original.duration.0 % frame.0 != 0)
                     && (!intent.source_precision
                         || track.kind != TrackKind::Audio
@@ -158,6 +158,28 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                     || original.effects.iter().any(|e| e.is_animated())
                 {
                     return Err(bad(CMD, "range needs normal-speed unmapped components without clip automation"));
+                }
+                // Speech tightening evaluates the actual continuous fade law,
+                // not the legacy ordinary fade's millisecond start rounding.
+                // Reuse the existing typed source window without inventing
+                // continuation fields on the editorial document.
+                if intent.source_precision
+                    && track.kind == TrackKind::Audio
+                    && let Some(e) = original.effect("clip_audio_fades")
+                {
+                    if !crate::poema_audio_fades::valid(e) {
+                        return Err(bad(CMD, "invalid speech fade"));
+                    }
+                    let w = AudioWindow {
+                        input: e.f64_at("in_seconds", Tick::ZERO),
+                        output: e.f64_at("out_seconds", Tick::ZERO),
+                        in_source: original.source_in.seconds(),
+                        out_source: original.source_out().seconds(),
+                        in_linear: e.param("in_linear").and_then(|p| p.value.as_bool()).unwrap_or(false),
+                        out_linear: e.param("out_linear").and_then(|p| p.value.as_bool()).unwrap_or(false),
+                    };
+                    original.effects.retain(|e| e.effect != "clip_audio_fades");
+                    original.effects.push(w.effect().ok_or_else(|| bad(CMD, "invalid speech fade window"))?);
                 }
                 let mut temp = track.clone();
                 temp.items = vec![original.clone()];

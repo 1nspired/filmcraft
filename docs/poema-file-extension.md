@@ -282,3 +282,11 @@ The optional schema-1 clip annotation `source_precision: true` is presentation
 only: it formats actual native ticks at camera saved precision. It contains no
 source boundary or alternate geometry. The original source/carrier fields,
 canonical links and all upstream schema numbers are unchanged.
+
+Speech-precision ranges reuse the typed AudioWindow intrinsic for continuous
+ordinary fades without adding editorial continuation fields. Unity-speed sound
+retains fractional native source phase through linear PCM interpolation, with
+per-sample mapping across block partitions; negative source tails include every
+sample point strictly before source-out while respecting the record window.
+These correct audible timing, add no file fields, and do not change integer-phase
+playback or the default range profile. Existing exact-tail tests remain intact.
