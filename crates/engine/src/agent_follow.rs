@@ -98,7 +98,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
             || path.contains('\0')
             || !std::path::Path::new(&path).is_absolute()
             || !paths.insert(path.clone())
-            || !filmcraft_media::is_importable(&path)
+            || !filmcraft_media::is_importable(std::path::Path::new(&path))
             || staged.services.reader(&path).is_none()
         {
             return Err(bad(CMD, "media imports need bounded unique absolute streamed media paths"));
