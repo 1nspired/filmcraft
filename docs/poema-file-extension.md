@@ -399,3 +399,15 @@ whole rendering proof; changing an empty film's canvas is supported. An
 uncommitted standard-agent cut must be completed or discarded before a film
 format transaction. This command does not activate a film or change the default
 backend. Fixtures are original synthetic data by @1nspired.
+
+Project-wide `agent.preview` may explicitly request bounded, unique
+`archiveScopes` (at most 64 native sequence addresses). Every requested scope
+must keep its native editorial identity and advance to the exact next version.
+The existing archive capture retains both original and new immutable graphs,
+without a fake follow entry. The prepared history shares the original
+history-basis fence, publishes atomically with the project, and survives cut Undo
+according to the existing high-water law. Default/sequence-scoped previews keep
+their existing behavior and outside-sequence fence. Film format uses this path
+for every reclocked empty sequence; repeated clocks can therefore be read after
+later changes and fresh file opens. This is an API ownership correction, with
+no additional file-format version, dependency or upstream schema change.

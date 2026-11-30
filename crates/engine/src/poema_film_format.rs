@@ -328,4 +328,42 @@ mod tests {
         assert_eq!(s.revision, revision);
         assert!(events.try_recv().is_err());
     }
+    #[test]
+    fn project_format_preview_retains_first_and_new_clocks_without_a_fake_follow() {
+        let (mut s, first, second) = fixture(true);
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let history = s.sequence_history.clone();
+        let params = request(&s, 23.976);
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview =
+            s.execute("agent.preview", json!({"token":basis["token"],"operations":[{"command":CMD,"params":params}],"archiveScopes":[second.0]})).unwrap();
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert!(Arc::ptr_eq(&s.sequence_history, &history));
+        assert_eq!(s.history.undo.len(), depth);
+        let committed = s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.project.item(first), before.item(first));
+        let key = SequenceHistory::key("p_own_format", "q_empty").unwrap();
+        let versions = &s.sequence_history.versions[&key];
+        assert_eq!(versions.keys().copied().collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(versions[&0].snapshot.sequence(second).unwrap().settings.frame_rate, FrameRate::new(25, 1));
+        assert_eq!(versions[&1].snapshot.sequence(second).unwrap().settings.frame_rate, FrameRate::new(24000, 1001));
+        assert!(s.sequence_history.follow_records.is_empty());
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let undo_basis = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":undo_basis["token"],"commit":committed["commit"]})).unwrap();
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert!(s.sequence_history.versions[&key].contains_key(&1));
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let original = s.project.clone();
+        let revision = s.revision;
+        let (_, events, _sub) = s.command_journal.subscribe().unwrap();
+        let next = request(&s, 30.0);
+        for scopes in [json!([second.0, second.0]), json!([u64::MAX]), json!([first.0]), json!([second.0.to_string()]), json!(null)] {
+            assert!(s.execute("agent.preview", json!({"token":basis["token"],"operations":[{"command":CMD,"params":next}],"archiveScopes":scopes})).is_err());
+            assert!(Arc::ptr_eq(&s.project, &original));
+            assert_eq!(s.revision, revision);
+            assert!(events.try_recv().is_err());
+        }
+    }
 }
