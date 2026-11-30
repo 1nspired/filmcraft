@@ -426,6 +426,10 @@ mod tests {
     #[test]
     fn draft_failed_child_stale_scope_and_foreign_inputs_do_not_publish_or_destroy_parent() {
         let mut s = demo();
+        let original = s.state.active_sequence;
+        s.execute("file.newSequence", json!({"name":"Unrelated fixture sequence"})).unwrap();
+        let other = s.state.active_sequence.unwrap();
+        s.state.active_sequence = original;
         let before = native_document::bounded_json(&s.project).unwrap();
         let basis = s.execute("agent.snapshot", json!({})).unwrap();
         let first = draft(&mut s, &basis, None, -1).unwrap();
@@ -435,12 +439,20 @@ mod tests {
         for p in [
             json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"operations":[{"command":"file.newProject","params":{}}]}),
             json!({"token":basis["token"],"sequence":0,"basePreview":first["preview"],"operations":[]}),
+            json!({"token":basis["token"],"sequence":other.0,"basePreview":first["preview"],"operations":[]}),
             json!({"token":basis["token"],"sequence":seq,"basePreview":"foreign","operations":[]}),
             json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"project":{},"operations":[]}),
         ] {
             assert!(s.execute("agent.previewDraft", p).is_err());
         }
         assert_eq!(native_document::bounded_json(&s.agent_bridge.previews.pending[id].project).unwrap(), native_document::bounded_json(&parent).unwrap());
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        let (_, ordinary) = prepare(&mut s);
+        assert!(draft(&mut s, &basis, Some(&ordinary), -1).is_err());
+        s.state.linked_selection = !s.state.linked_selection;
+        assert!(draft(&mut s, &basis, Some(&first), -1).is_err());
+        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":first["preview"]})).is_err());
+        s.state.linked_selection = !s.state.linked_selection;
         assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
         let c = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
         s.execute("timeline.trim", json!({"clip":c,"edge":"out","deltaFrames":-1})).unwrap();
