@@ -1116,9 +1116,17 @@ mod appended_video_track_tests {
             ("videoAfter", vec![json!("first"), json!(0), json!(null)]),
             ("extra", vec![json!(true)]),
         ] {
-            for value in values { let mut p = good.clone(); p[key] = value; bad.push(p); }
+            for value in values {
+                let mut p = good.clone();
+                p[key] = value;
+                bad.push(p);
+            }
         }
-        for key in ["video", "audio", "submix", "videoAfter"] { let mut p = good.clone(); p.as_object_mut().unwrap().remove(key); bad.push(p); }
+        for key in ["video", "audio", "submix", "videoAfter"] {
+            let mut p = good.clone();
+            p.as_object_mut().unwrap().remove(key);
+            bad.push(p);
+        }
         for params in bad {
             assert!(s.execute("agent.preview", json!({"token":basis["token"],"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"sequence.addTracks","params":params}]})).is_err());
             assert!(Arc::ptr_eq(&before, &s.project));

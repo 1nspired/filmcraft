@@ -74,7 +74,12 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.fit_pick_appends.len() > 1
         || r.media_imports.len() > 24
         || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
-        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty() && r.fit_pick_appends.is_empty() && r.media_imports.is_empty()
+        || r.scopes.is_empty()
+            && r.follow_appends.is_empty()
+            && r.creations.is_empty()
+            && r.assembly_audits.is_empty()
+            && r.fit_pick_appends.is_empty()
+            && r.media_imports.is_empty()
     {
         return Err(bad(CMD, "need bounded scopes or follow appends and an explicit read ticket"));
     }
@@ -88,8 +93,13 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     let mut results = Vec::new();
     let mut paths = BTreeSet::new();
     for path in r.media_imports {
-        if path.is_empty() || path.len() > 4096 || path.contains('\0') || !std::path::Path::new(&path).is_absolute()
-            || !paths.insert(path.clone()) || !filmcraft_media::is_importable(&path) || staged.services.reader(&path).is_none()
+        if path.is_empty()
+            || path.len() > 4096
+            || path.contains('\0')
+            || !std::path::Path::new(&path).is_absolute()
+            || !paths.insert(path.clone())
+            || !filmcraft_media::is_importable(&path)
+            || staged.services.reader(&path).is_none()
         {
             return Err(bad(CMD, "media imports need bounded unique absolute streamed media paths"));
         }
@@ -601,23 +611,46 @@ mod media_import_tests {
     // Original synthetic IEEE-float silence, generated in memory by @1nspired.
     #[test]
     fn streamed_catalog_is_private_until_commit_and_late_bad_import_discards_the_prefix() {
-        let path=std::env::temp_dir().join(format!("fc-private-catalog-{}.wav",agent_bridge::fresh_owner()));
-        let mut bytes=crate::previews::wav_header_f32(48,48000).unwrap().to_vec();
-        bytes.resize(bytes.len()+48*2*4,0);std::fs::write(&path,&bytes).unwrap();
-        let mut s=Session::new(Arc::new(crate::FsServices));let before=s.project.clone();let state=crate::native_document::bounded_json(&s.state).unwrap();
-        let depth=s.history.undo.len();let (_,events,_lease)=s.command_journal.subscribe().unwrap();
-        let read=s.execute("agent.snapshot",json!({})).unwrap();
-        let args=json!({"token":read["token"],"scopes":[],"mediaImports":[path]});
-        let preview=s.execute(CMD,args.clone()).unwrap();
-        assert_eq!(s.project,before);assert_eq!(s.history.undo.len(),depth);assert!(events.try_recv().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(),bytes);
-        for imports in [json!([path,path]),json!([path,path.with_file_name("missing-private-catalog.wav")]),json!([path,"relative.wav"]),json!([path,"/tmp/not-media.fcproj"])] {
-            let mut bad=args.clone();bad["mediaImports"]=imports;assert!(s.execute(CMD,bad).is_err());assert_eq!(s.project,before);assert_eq!(s.history.undo.len(),depth);assert!(events.try_recv().is_err());
+        let path = std::env::temp_dir().join(format!("fc-private-catalog-{}.wav", agent_bridge::fresh_owner()));
+        let mut bytes = crate::previews::wav_header_f32(48, 48000).unwrap().to_vec();
+        bytes.resize(bytes.len() + 48 * 2 * 4, 0);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut s = Session::new(Arc::new(crate::FsServices));
+        let before = s.project.clone();
+        let state = crate::native_document::bounded_json(&s.state).unwrap();
+        let depth = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let args = json!({"token":read["token"],"scopes":[],"mediaImports":[path]});
+        let preview = s.execute(CMD, args.clone()).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        assert!(events.try_recv().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        for imports in [
+            json!([path, path]),
+            json!([path, path.with_file_name("missing-private-catalog.wav")]),
+            json!([path, "relative.wav"]),
+            json!([path, "/tmp/not-media.fcproj"]),
+        ] {
+            let mut bad = args.clone();
+            bad["mediaImports"] = imports;
+            assert!(s.execute(CMD, bad).is_err());
+            assert_eq!(s.project, before);
+            assert_eq!(s.history.undo.len(), depth);
+            assert!(events.try_recv().is_err());
         }
-        let result=s.execute("agent.commitPreview",json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
-        assert_eq!(s.project.items.len(),before.items.len()+1);assert_eq!(s.history.undo.len(),depth+1);assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(),state);assert_eq!(events.try_recv().unwrap()["command"],"agent.commitPreview");
-        assert_eq!(std::fs::read(&path).unwrap(),bytes);
-        let read=s.execute("agent.snapshot",json!({})).unwrap();s.execute("agent.undo",json!({"token":read["token"],"commit":result["commit"]})).unwrap();assert_eq!(s.project,before);assert_eq!(events.try_recv().unwrap()["command"],"agent.undo");assert!(events.try_recv().is_err());
+        let result = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.project.items.len(), before.items.len() + 1);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), state);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":result["commit"]})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
+        assert!(events.try_recv().is_err());
         std::fs::remove_file(path).unwrap();
     }
 }
