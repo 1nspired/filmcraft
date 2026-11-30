@@ -389,12 +389,12 @@ mod tests {
         assert!(s.sequence_history.fit_pick_records.is_empty());
         let commit = s.execute("agent.commitPreview", json!({"token":request["token"],"preview":preview["preview"]})).unwrap();
         let key = "p_fixture|q_a";
-        assert_eq!(s.sequence_history.fit_pick_records[key], [row.clone()]);
+        assert_eq!(s.sequence_history.fit_pick_records[key].as_slice(), std::slice::from_ref(&row));
         let edited = s.project.clone();
         let read = s.execute("agent.snapshot", json!({})).unwrap();
         s.execute("agent.undo", json!({"token":read["token"],"commit":commit["commit"]})).unwrap();
         assert_eq!(s.project, original);
-        assert_eq!(s.sequence_history.fit_pick_records[key], [row.clone()]);
+        assert_eq!(s.sequence_history.fit_pick_records[key].as_slice(), std::slice::from_ref(&row));
         s.execute("edit.redo", json!({})).unwrap();
         assert_eq!(s.project, edited);
         let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), true).unwrap();
