@@ -367,6 +367,107 @@ mod tests {
         s.project = Arc::new((*s.project).clone());
         assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).is_err());
     }
+    // Original private-draft engine fixtures by @1nspired.
+    fn draft(s: &mut Session, basis: &Value, parent: Option<&Value>, delta: i64) -> Result<Value> {
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        let mut p = json!({"token":basis["token"],"sequence":s.state.active_sequence.unwrap().0,
+            "operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","mode":"regular","deltaFrames":delta}}]});
+        if let Some(parent) = parent {
+            p["basePreview"] = parent["preview"].clone();
+        }
+        s.execute("agent.previewDraft", p)
+    }
+    #[test]
+    fn draft_extends_native_clones_and_publishes_one_owned_edit() {
+        let mut s = demo();
+        let before = native_document::bounded_json(&s.project).unwrap();
+        let editor = editor_basis(&s).unwrap();
+        let undo = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let first = draft(&mut s, &basis, None, -1).unwrap();
+        let second = draft(&mut s, &basis, Some(&first), -2).unwrap();
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        assert_eq!(editor_basis(&s).unwrap(), editor);
+        assert_eq!(s.history.undo.len(), undo);
+        assert!(events.try_recv().is_err());
+        let expected = s.agent_bridge.previews.pending[second["preview"].as_str().unwrap()].project.clone();
+        let result = s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":second["preview"]})).unwrap();
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), native_document::bounded_json(&expected).unwrap());
+        assert_eq!(s.history.undo.len(), undo + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+        assert!(events.try_recv().is_err());
+        let current = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":current["token"],"commit":result["commit"]})).unwrap();
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        assert_eq!(editor_basis(&s).unwrap(), editor);
+        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":second["preview"]})).is_err());
+    }
+    #[test]
+    fn draft_amend_and_cancel_retain_native_parent_without_any_live_prefix() {
+        let mut s = demo();
+        let before = native_document::bounded_json(&s.project).unwrap();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let first = draft(&mut s, &basis, None, -1).unwrap();
+        let second = draft(&mut s, &basis, Some(&first), -2).unwrap();
+        s.execute("agent.discardPreview", json!({"preview":second["preview"]})).unwrap();
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        let replacement = draft(&mut s, &basis, Some(&first), -3).unwrap();
+        let expected = s.agent_bridge.previews.pending[replacement["preview"].as_str().unwrap()].project.clone();
+        assert_ne!(
+            native_document::bounded_json(&expected).unwrap(),
+            native_document::bounded_json(&s.agent_bridge.previews.pending[first["preview"].as_str().unwrap()].project).unwrap()
+        );
+        s.execute("agent.discardPreview", json!({"preview":replacement["preview"]})).unwrap();
+        s.execute("agent.discardPreview", json!({"preview":first["preview"]})).unwrap();
+        assert!(s.agent_bridge.previews.pending.is_empty());
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+    }
+    #[test]
+    fn draft_failed_child_stale_scope_and_foreign_inputs_do_not_publish_or_destroy_parent() {
+        let mut s = demo();
+        let before = native_document::bounded_json(&s.project).unwrap();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let first = draft(&mut s, &basis, None, -1).unwrap();
+        let id = first["preview"].as_str().unwrap();
+        let parent = s.agent_bridge.previews.pending[id].project.clone();
+        let seq = s.state.active_sequence.unwrap().0;
+        for p in [
+            json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"operations":[{"command":"file.newProject","params":{}}]}),
+            json!({"token":basis["token"],"sequence":0,"basePreview":first["preview"],"operations":[]}),
+            json!({"token":basis["token"],"sequence":seq,"basePreview":"foreign","operations":[]}),
+            json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"project":{},"operations":[]}),
+        ] {
+            assert!(s.execute("agent.previewDraft", p).is_err());
+        }
+        assert_eq!(native_document::bounded_json(&s.agent_bridge.previews.pending[id].project).unwrap(), native_document::bounded_json(&parent).unwrap());
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        let c = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        s.execute("timeline.trim", json!({"clip":c,"edge":"out","deltaFrames":-1})).unwrap();
+        let edited = native_document::bounded_json(&s.project).unwrap();
+        assert!(draft(&mut s, &basis, Some(&first), -1).is_err());
+        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":first["preview"]})).is_err());
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), edited);
+    }
+    #[test]
+    fn draft_lifetime_handles_a_slow_turn_and_keeps_the_same_eight_slot_bound() {
+        let mut s = demo();
+        let before = native_document::bounded_json(&s.project).unwrap();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let first = draft(&mut s, &basis, None, -1).unwrap();
+        let id = first["preview"].as_str().unwrap();
+        s.agent_bridge.previews.pending.get_mut(id).unwrap().created = Instant::now() - LIFETIME - LIFETIME;
+        let child = draft(&mut s, &basis, Some(&first), -1).unwrap();
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+        s.execute("agent.discardPreview", json!({"preview":child["preview"]})).unwrap();
+        for _ in 1..MAX_PREVIEWS {
+            draft(&mut s, &basis, None, -1).unwrap();
+        }
+        assert!(draft(&mut s, &basis, None, -1).is_err());
+        s.agent_bridge.previews.pending.get_mut(id).unwrap().created = Instant::now() - DRAFT_LIFETIME;
+        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":first["preview"]})).is_err());
+        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
+    }
 }
 
 #[cfg(test)]
@@ -568,106 +669,5 @@ mod scoped_tests {
         assert_eq!(editor_basis(&s).unwrap(), editor);
         assert_eq!(s.history.undo.len(), depth);
         assert!(events.try_recv().is_err());
-    }
-    // Original private-draft engine fixtures by @1nspired.
-    fn draft(s: &mut Session, basis: &Value, parent: Option<&Value>, delta: i64) -> Result<Value> {
-        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-        let mut p = json!({"token":basis["token"],"sequence":s.state.active_sequence.unwrap().0,
-            "operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","mode":"regular","deltaFrames":delta}}]});
-        if let Some(parent) = parent {
-            p["basePreview"] = parent["preview"].clone();
-        }
-        s.execute("agent.previewDraft", p)
-    }
-    #[test]
-    fn draft_extends_native_clones_and_publishes_one_owned_edit() {
-        let mut s = demo();
-        let before = native_document::bounded_json(&s.project).unwrap();
-        let editor = editor_basis(&s).unwrap();
-        let undo = s.history.undo.len();
-        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
-        let basis = s.execute("agent.snapshot", json!({})).unwrap();
-        let first = draft(&mut s, &basis, None, -1).unwrap();
-        let second = draft(&mut s, &basis, Some(&first), -2).unwrap();
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-        assert_eq!(editor_basis(&s).unwrap(), editor);
-        assert_eq!(s.history.undo.len(), undo);
-        assert!(events.try_recv().is_err());
-        let expected = s.agent_bridge.previews.pending[second["preview"].as_str().unwrap()].project.clone();
-        let result = s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":second["preview"]})).unwrap();
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), native_document::bounded_json(&expected).unwrap());
-        assert_eq!(s.history.undo.len(), undo + 1);
-        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
-        assert!(events.try_recv().is_err());
-        let current = s.execute("agent.snapshot", json!({})).unwrap();
-        s.execute("agent.undo", json!({"token":current["token"],"commit":result["commit"]})).unwrap();
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-        assert_eq!(editor_basis(&s).unwrap(), editor);
-        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":second["preview"]})).is_err());
-    }
-    #[test]
-    fn draft_amend_and_cancel_retain_native_parent_without_any_live_prefix() {
-        let mut s = demo();
-        let before = native_document::bounded_json(&s.project).unwrap();
-        let basis = s.execute("agent.snapshot", json!({})).unwrap();
-        let first = draft(&mut s, &basis, None, -1).unwrap();
-        let second = draft(&mut s, &basis, Some(&first), -2).unwrap();
-        s.execute("agent.discardPreview", json!({"preview":second["preview"]})).unwrap();
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-        let replacement = draft(&mut s, &basis, Some(&first), -3).unwrap();
-        let expected = s.agent_bridge.previews.pending[replacement["preview"].as_str().unwrap()].project.clone();
-        assert_ne!(
-            native_document::bounded_json(&expected).unwrap(),
-            native_document::bounded_json(&s.agent_bridge.previews.pending[first["preview"].as_str().unwrap()].project).unwrap()
-        );
-        s.execute("agent.discardPreview", json!({"preview":replacement["preview"]})).unwrap();
-        s.execute("agent.discardPreview", json!({"preview":first["preview"]})).unwrap();
-        assert!(s.agent_bridge.previews.pending.is_empty());
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-    }
-    #[test]
-    fn draft_failed_child_stale_scope_and_foreign_inputs_do_not_publish_or_destroy_parent() {
-        let mut s = demo();
-        let before = native_document::bounded_json(&s.project).unwrap();
-        let basis = s.execute("agent.snapshot", json!({})).unwrap();
-        let first = draft(&mut s, &basis, None, -1).unwrap();
-        let id = first["preview"].as_str().unwrap();
-        let parent = s.agent_bridge.previews.pending[id].project.clone();
-        let seq = s.state.active_sequence.unwrap().0;
-        for p in [
-            json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"operations":[{"command":"file.newProject","params":{}}]}),
-            json!({"token":basis["token"],"sequence":0,"basePreview":first["preview"],"operations":[]}),
-            json!({"token":basis["token"],"sequence":seq,"basePreview":"foreign","operations":[]}),
-            json!({"token":basis["token"],"sequence":seq,"basePreview":first["preview"],"project":{},"operations":[]}),
-        ] {
-            assert!(s.execute("agent.previewDraft", p).is_err());
-        }
-        assert_eq!(native_document::bounded_json(&s.agent_bridge.previews.pending[id].project).unwrap(), native_document::bounded_json(&parent).unwrap());
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-        let c = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-        s.execute("timeline.trim", json!({"clip":c,"edge":"out","deltaFrames":-1})).unwrap();
-        let edited = native_document::bounded_json(&s.project).unwrap();
-        assert!(draft(&mut s, &basis, Some(&first), -1).is_err());
-        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":first["preview"]})).is_err());
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), edited);
-    }
-    #[test]
-    fn draft_lifetime_handles_a_slow_turn_and_keeps_the_same_eight_slot_bound() {
-        let mut s = demo();
-        let before = native_document::bounded_json(&s.project).unwrap();
-        let basis = s.execute("agent.snapshot", json!({})).unwrap();
-        let first = draft(&mut s, &basis, None, -1).unwrap();
-        let id = first["preview"].as_str().unwrap();
-        s.agent_bridge.previews.pending.get_mut(id).unwrap().created = Instant::now() - LIFETIME - LIFETIME;
-        let child = draft(&mut s, &basis, Some(&first), -1).unwrap();
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
-        s.execute("agent.discardPreview", json!({"preview":child["preview"]})).unwrap();
-        for _ in 1..MAX_PREVIEWS {
-            draft(&mut s, &basis, None, -1).unwrap();
-        }
-        assert!(draft(&mut s, &basis, None, -1).is_err());
-        s.agent_bridge.previews.pending.get_mut(id).unwrap().created = Instant::now() - DRAFT_LIFETIME;
-        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":first["preview"]})).is_err());
-        assert_eq!(native_document::bounded_json(&s.project).unwrap(), before);
     }
 }
