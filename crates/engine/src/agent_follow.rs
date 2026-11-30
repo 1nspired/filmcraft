@@ -56,6 +56,9 @@ struct Request {
     /// Durable choice rows publish atomically with the sequence, outside cut Undo.
     #[serde(default)]
     fit_pick_appends: Vec<Append>,
+    /// Raw streamed catalog import only: no ingest, proxies or transcription.
+    #[serde(default)]
+    media_imports: Vec<String>,
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
     let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
@@ -69,8 +72,9 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.creations.len() > 1
         || r.assembly_audits.len() > 1
         || r.fit_pick_appends.len() > 1
+        || r.media_imports.len() > 24
         || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
-        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty() && r.fit_pick_appends.is_empty()
+        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty() && r.fit_pick_appends.is_empty() && r.media_imports.is_empty()
     {
         return Err(bad(CMD, "need bounded scopes or follow appends and an explicit read ticket"));
     }
@@ -81,6 +85,17 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.state = s.state.clone();
     staged.media = s.media.clone();
     staged.prefs = s.prefs.clone();
+    let mut results = Vec::new();
+    let mut paths = BTreeSet::new();
+    for path in r.media_imports {
+        if path.is_empty() || path.len() > 4096 || path.contains('\0') || !std::path::Path::new(&path).is_absolute()
+            || !paths.insert(path.clone()) || !filmcraft_media::is_importable(&path) || staged.services.reader(&path).is_none()
+        {
+            return Err(bad(CMD, "media imports need bounded unique absolute streamed media paths"));
+        }
+        let item = crate::commands::import_streamed(&mut staged, &path, None)?;
+        results.push(json!({"item":item.0,"path":path}));
+    }
     for creation in r.creations {
         let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":false}))?;
         let id = made["sequence"].as_u64().ok_or_else(|| bad(CMD, "native creation returned no sequence"))?;
@@ -107,7 +122,6 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     archive_basis.project = initial;
     archive_basis.sequence_history = s.sequence_history.clone();
     let mut seen = BTreeSet::new();
-    let mut results = Vec::new();
     for scope in r.scopes {
         if !seen.insert(scope.sequence) || scope.operations.is_empty() {
             return Err(bad(CMD, "scopes must be unique existing sequences with nonempty audited operations"));
@@ -578,5 +592,32 @@ mod version_tests {
         let loaded = filmcraft_format::decode(&bytes).unwrap();
         assert_eq!(loaded.project, *before);
         assert_eq!(loaded.history, *s.sequence_history);
+    }
+}
+
+#[cfg(test)]
+mod media_import_tests {
+    use super::*;
+    // Original synthetic IEEE-float silence, generated in memory by @1nspired.
+    #[test]
+    fn streamed_catalog_is_private_until_commit_and_late_bad_import_discards_the_prefix() {
+        let path=std::env::temp_dir().join(format!("fc-private-catalog-{}.wav",agent_bridge::fresh_owner()));
+        let mut bytes=crate::previews::wav_header_f32(48,48000).unwrap().to_vec();
+        bytes.resize(bytes.len()+48*2*4,0);std::fs::write(&path,&bytes).unwrap();
+        let mut s=Session::new(Arc::new(crate::FsServices));let before=s.project.clone();let state=crate::native_document::bounded_json(&s.state).unwrap();
+        let depth=s.history.undo.len();let (_,events,_lease)=s.command_journal.subscribe().unwrap();
+        let read=s.execute("agent.snapshot",json!({})).unwrap();
+        let args=json!({"token":read["token"],"scopes":[],"mediaImports":[path]});
+        let preview=s.execute(CMD,args.clone()).unwrap();
+        assert_eq!(s.project,before);assert_eq!(s.history.undo.len(),depth);assert!(events.try_recv().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        for imports in [json!([path,path]),json!([path,path.with_file_name("missing-private-catalog.wav")]),json!([path,"relative.wav"]),json!([path,"/tmp/not-media.fcproj"])] {
+            let mut bad=args.clone();bad["mediaImports"]=imports;assert!(s.execute(CMD,bad).is_err());assert_eq!(s.project,before);assert_eq!(s.history.undo.len(),depth);assert!(events.try_recv().is_err());
+        }
+        let result=s.execute("agent.commitPreview",json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.project.items.len(),before.items.len()+1);assert_eq!(s.history.undo.len(),depth+1);assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(),state);assert_eq!(events.try_recv().unwrap()["command"],"agent.commitPreview");
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        let read=s.execute("agent.snapshot",json!({})).unwrap();s.execute("agent.undo",json!({"token":read["token"],"commit":result["commit"]})).unwrap();assert_eq!(s.project,before);assert_eq!(events.try_recv().unwrap()["command"],"agent.undo");assert!(events.try_recv().is_err());
+        std::fs::remove_file(path).unwrap();
     }
 }
