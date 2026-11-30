@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -83,7 +83,8 @@ fn programme_field(path: &[String]) -> bool {
         && matches!(path[4].as_str(), "program_transitions" | "audio_crossfades")
 }
 fn field(key: &str, parent: &str, value: &Value) -> bool {
-    matches!(key, "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle")
+    key == "poema_film_format" && parent.is_empty()
+        || matches!(key, "source_end_offset" | "program_extent" | "stereo_balance" | "mono_source" | "offset_intents" | "in_handle" | "out_handle")
         || key == "identity" && value.get("id").is_some_and(Value::is_string)
         || parent == "metadata" && key.starts_with("poema.")
         || parent == "lanes" && matches!(key, "volume.offset" | "pan.offset")
@@ -140,7 +141,7 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
         let Some(key) = entry.path.last() else { return Err(error("empty extension path")) };
         let parent = entry.path.iter().rev().nth(1).map(String::as_str).unwrap_or("");
         if entry.path.len() > MAX_DEPTH
-            || entry.path.first().is_none_or(|p| p != "items")
+            || !(entry.path.first().is_some_and(|p| p == "items") || entry.path.len() == 1 && key == "poema_film_format")
             || !(field(key, parent, &entry.value) || programme_field(&entry.path))
             || !seen.insert(entry.path.clone())
         {
@@ -173,24 +174,34 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
             }
         }
     }
+    filmcraft_project::PoemaFilmFormat::validate_project(project).map_err(error)?;
+    for version in history.into_iter().flat_map(|h| h.versions.values()).flat_map(|v| v.values()) {
+        filmcraft_project::PoemaFilmFormat::validate_project(&version.snapshot).map_err(error)?;
+    }
     let bytes = craft_fcproj_format::encode(project, view, generator(), false);
     let mut envelope = serde_json::from_slice::<Value>(&bytes).map_err(|e| error(format!("shared project encoding failed: {e}")))?;
     let mut state = Vec::new();
     let core = envelope.get_mut("project").ok_or_else(|| error("encoded project missing"))?;
+    if let Some(value) = core.as_object_mut().and_then(|o| o.remove("poema_film_format")) {
+        state.push(Entry { path: vec!["poema_film_format".into()], value });
+    }
     if let Some(items) = core.get_mut("items") {
         extract(items, &mut vec!["items".into()], &mut state, 0)?;
     }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if !history.fit_pick_records.is_empty() {
-            VERSION
-        } else if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
-            9
-        } else if history.assembly_audits.is_empty() {
-            7
-        } else {
-            8
-        };
+        let version =
+            if project.poema_film_format.is_some() || history.versions.values().flat_map(|v| v.values()).any(|v| v.snapshot.poema_film_format.is_some()) {
+                VERSION
+            } else if !history.fit_pick_records.is_empty() {
+                10
+            } else if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
+                9
+            } else if history.assembly_audits.is_empty() {
+                7
+            } else {
+                8
+            };
         let extension = Extension { version, state, history };
         let extension = serde_json::to_value(extension).map_err(|e| error(e.to_string()))?;
         envelope["format"] = Value::String(TAG.into());
@@ -270,6 +281,15 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         }
     }
     let mut loaded = super::loaded(env, found);
+    if extension_version < 11
+        && (loaded.project.poema_film_format.is_some() || history.versions.values().flat_map(|v| v.values()).any(|v| v.snapshot.poema_film_format.is_some()))
+    {
+        return Err(error("native film format requires Poema extension version 11"));
+    }
+    filmcraft_project::PoemaFilmFormat::validate_project(&loaded.project).map_err(error)?;
+    for version in history.versions.values().flat_map(|v| v.values()) {
+        filmcraft_project::PoemaFilmFormat::validate_project(&version.snapshot).map_err(error)?;
+    }
     // Detect the feature only at typed Project metadata addresses. Ruling words
     // and opaque provenance may name the key without enabling any link state.
     if extension_version < 4
@@ -356,6 +376,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
         let found = craft_fcproj_format::detect_version(&serde_json::json!({"format":FORMAT_ID,"schema_version":found}))?;
         craft_fcproj_format::check_supported(found)?;
         return from_value(envelope, found, false);
+    }
+    if envelope["project"].get("poema_film_format").is_some() {
+        return Err(error("native film format requires the mandatory Poema extension version 11"));
     }
     if tag == Some(FORMAT_ID) && found.is_some_and(|v| (16..=22).contains(&v)) && legacy_marker(&envelope) {
         return legacy(bytes);
