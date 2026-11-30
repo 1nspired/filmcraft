@@ -295,3 +295,12 @@ The unity-speed direct-read path also verifies that the first source point was
 not clamped. Fractional interpolation uses integer tick quotient/remainder, so
 a clamped first point and later aligned points produce exactly the same samples
 for whole, one-sample and irregular-block requests, without floating cancellation.
+
+### Atomic activation of a newly prepared cut
+
+`agent.previewProject.creations[].activate` defaults to false. An explicit true
+creates and activates the new sequence only inside the private native clone.
+Its scoped commands, empty/populated version archives and foreground state
+publish together in one guarded commit and one Undo. Failure or an intervening
+editor action publishes neither an empty cut nor an activation prefix. This is
+an in-memory command option, not a new file field or extension version.

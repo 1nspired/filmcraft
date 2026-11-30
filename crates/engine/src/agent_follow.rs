@@ -23,6 +23,9 @@ struct Append {
 struct Creation {
     name: String,
     frame: Value,
+    /// Explicit new-cut activation is part of this prepared publication.
+    #[serde(default)]
+    activate: bool,
     #[serde(default)]
     metadata: Option<Value>,
     #[serde(default)]
@@ -107,7 +110,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         results.push(json!({"item":item.0,"path":path}));
     }
     for creation in r.creations {
-        let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":false}))?;
+        let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":creation.activate}))?;
         let id = made["sequence"].as_u64().ok_or_else(|| bad(CMD, "native creation returned no sequence"))?;
         if creation.metadata.is_some() != creation.record.is_some() {
             return Err(bad(CMD, "created sequence aliases and record must be initialized together"));
