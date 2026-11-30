@@ -290,3 +290,8 @@ per-sample mapping across block partitions; negative source tails include every
 sample point strictly before source-out while respecting the record window.
 These correct audible timing, add no file fields, and do not change integer-phase
 playback or the default range profile. Existing exact-tail tests remain intact.
+
+The unity-speed direct-read path also verifies that the first source point was
+not clamped. Fractional interpolation uses integer tick quotient/remainder, so
+a clamped first point and later aligned points produce exactly the same samples
+for whole, one-sample and irregular-block requests, without floating cancellation.
