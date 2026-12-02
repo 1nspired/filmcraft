@@ -649,6 +649,38 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     s.fix_state();
     Ok(json!({"protocol":1,"version":version,"changed":true,"native":result}))
 }
+/// Select an immutable archived graph only inside an unpublished draft Session.
+/// Sequence-only annotations without an existing historical selection proof stay
+/// refused rather than pairing old audio/markers with today's aliases.
+pub(crate) fn draft_source(s: &Session, sequence: ItemId, version: u64) -> Result<Session> {
+    const CMD: &str = "agent.previewVersionDraft";
+    let target = archived(s, &VersionRead { sequence: sequence.0, version })?;
+    let live = s.project.item(sequence).ok_or_else(|| bad(CMD, "sequence missing"))?;
+    let saved = target.snapshot.item(target.native_sequence).ok_or_else(|| bad(CMD, "archived sequence missing"))?;
+    let annotations = |item: &filmcraft_project::ProjectItem| {
+        let mut result = item.metadata.clone();
+        for key in [crate::poema_metadata::KEY, crate::poema_sequences::RECORD_KEY, HELD] {
+            result.remove(key);
+        }
+        result
+    };
+    if annotations(live) != annotations(saved) {
+        return Err(bad(CMD, "historical sequence annotations differ; their complete private restore proof is required"));
+    }
+    let mut source = Session::new(s.services.clone());
+    source.agent_bridge.staging = true;
+    source.project = s.project.clone();
+    source.sequence_history = s.sequence_history.clone();
+    source.state = s.state.clone();
+    source.media = s.media.clone();
+    source.prefs = s.prefs.clone();
+    let read = crate::native_document::read(&mut source, &Value::Null)?;
+    checkout(&mut source, &json!({"token":read["token"],"sequence":sequence.0,"version":version}))?;
+    // Historical selection is private. Never borrow the old foreground or UI.
+    source.state = s.state.clone();
+    Ok(source)
+}
+
 pub(crate) fn checkout(s: &mut Session, p: &Value) -> Result<Value> {
     select_version(s, p, false)
 }
