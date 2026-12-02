@@ -736,6 +736,20 @@ fn historical_introduced_identity_collision_is_inspected_and_refused_before_any_
 fn private_historical_draft_has_no_live_prefix_and_one_final_stamped_undo() {
     let mut s = session();
     let id = s.state.active_sequence.unwrap();
+    // Own plain fixture: a picture-only gesture has no implicit linked trim or
+    // transition cleanup. Those existing edit laws are not this restore oracle.
+    s.state.linked_selection = false;
+    let q = match &mut Arc::make_mut(&mut s.project).item_mut(id).unwrap().kind {
+        filmcraft_project::ItemKind::Sequence(q) => Arc::make_mut(q),
+        _ => panic!("own fixture sequence"),
+    };
+    for track in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+        track.transitions.clear();
+        for clip in &mut track.items {
+            clip.link = None;
+        }
+    }
+
     let original = s.project.clone();
     hold(&mut s);
     decision(&mut s, "agent.approveHeld");
