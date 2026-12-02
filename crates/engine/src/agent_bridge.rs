@@ -183,6 +183,7 @@ fn allowed(id: &str) -> bool {
             | "poema.replacePicture"
             | "poema.linkComponents"
             | "poema.isolateScratch"
+            | "poema.exciseRange"
             | "poema.importChapterMarkers"
             | "poema.importCaptions"
             | "poema.replaceCaptions"
@@ -488,6 +489,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
         spec("poema.setSyncOffset", "Set linked sound sync offset", crate::poema_components::sync_offset, true),
+        spec("poema.exciseRange", "Excise programme range", crate::poema_ranges::excise, true),
         spec("poema.isolateScratch", "Isolate camera scratch", crate::poema_scratch::isolate, true),
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
         spec("poema.editChapterMarker", "Edit chapter marker", crate::poema_chapters::edit, true),
