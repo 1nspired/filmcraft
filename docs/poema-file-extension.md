@@ -180,3 +180,26 @@ unique incomplete directory. Transcript captions, master processing and delivery
 size overrides remain planned until represented and proved natively. This adds
 no file-format fields, extension version or upstream schema migration. Existing
 Unix-only managed-file lease policy remains unchanged.
+
+
+## Exact caption items
+
+`poema.importCaptions` imports positive exact tick intervals into empty default
+native Subtitle tracks without frame snapping or extending the cue. A caption
+shorter than one video frame stays exact and may have no active rendered frame.
+Source text is literal: ampersands/angle brackets are entity-escaped for native
+display; Unicode and line breaks retain their original text on readback. SSA
+override syntax is refused pending its own semantics, never silently stripped.
+
+`poema.captionItems.v1` in ordinary sequence metadata keeps field presence and
+source/confidence evidence, keyed by native track/caption ids. Start/end/text
+receipts only refuse stale evidence; readers derive geometry/text from Caption.
+Changed text/time, unmapped ids, styles/flags/naming and unsupported cue fields
+refuse until their editing/mapping proofs exist. Mutations and sequence copies
+retain their strict caption refusal; the new projection is an explicit read-only
+opt-in. Existing format/Undo/history mechanisms retain the metadata, without a
+global extension-version or upstream-schema change. Managed leases stay Unix-only.
+
+Normal Poema Export keeps its SRT sidecar and no-burn picture behavior. Native
+explicit caption burn is separate; frame activation is tested against independent
+exact cue intervals. No perception, caption producer or legacy export is changed.

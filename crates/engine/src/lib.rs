@@ -56,6 +56,7 @@ mod poema_audio_take;
 mod poema_beat_overlays;
 #[cfg(test)]
 mod poema_beat_overlays_tests;
+mod poema_captions;
 mod poema_channel_sum;
 mod poema_chapters;
 mod poema_component_links;
