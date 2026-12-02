@@ -226,3 +226,22 @@ global extension-version or upstream-schema change. Managed leases stay Unix-onl
 Normal Poema Export keeps its SRT sidecar and no-burn picture behavior. Native
 explicit caption burn is separate; frame activation is tested against independent
 exact cue intervals. No perception, caption producer or legacy export is changed.
+
+## Private source catalog and overlay lane staging
+
+A bounded `agent.previewProject` may include up to 24 unique absolute
+`mediaImports` paths. These use the ordinary engine's streamed catalog importer
+on the private clone, through the session's host read services. They do not run
+`file.import`'s automatic transcription, ingest, copying or proxy hooks. Import
+results precede scoped command results. Missing, unsupported or inaccessible
+media, a bad suffix, a stale ticket, or discarded preview publishes no catalog
+prefix. A checked commit includes new media and sequence edits in the same native
+Undo entry; Undo removes the new catalog entries with the edit.
+
+The guarded command surface also admits one exact appended video lane:
+`sequence.addTracks` with `video:1`, `audio:0`, `submix:0`, `videoAfter:"last"`.
+Existing guarded audio-track admission remains unchanged. Other track-creation
+profiles still refuse. Both additions use upstream project representations; no
+new schema number, extension state, dependency, runtime grant, or migration is
+introduced. Synthetic private/commit/Undo, stale, and bad-suffix proofs accompany
+these paths. Platform managed-file lease restrictions above still apply.

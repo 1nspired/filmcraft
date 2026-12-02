@@ -244,6 +244,14 @@ fn audited_audio_track(p: &Value) -> bool {
         && p.get("audioAfter").and_then(Value::as_str) == Some("last")
         && p.get("audioType").and_then(Value::as_str) == Some("stereo")
 }
+fn audited_video_track(p: &Value) -> bool {
+    let Some(fields) = p.as_object() else { return false };
+    fields.len() == 4
+        && p.get("video").and_then(Value::as_u64) == Some(1)
+        && p.get("audio").and_then(Value::as_u64) == Some(0)
+        && p.get("submix").and_then(Value::as_u64) == Some(0)
+        && p.get("videoAfter").and_then(Value::as_str) == Some("last")
+}
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     guard(s, p, "agent.apply")?;
     let (staged, results, label) = stage(s, p)?;
@@ -266,8 +274,8 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>)
     if ops.iter().any(|o| o.command == "timeline.move" && !audited_move(&o.params)) {
         return Err(bad("agent.apply", "guarded timeline.move needs 1..4096 unique explicit clip/track/time moves, linked:false, insert:false, copy:false"));
     }
-    if ops.iter().any(|o| o.command == "sequence.addTracks" && !audited_audio_track(&o.params)) {
-        return Err(bad("agent.apply", "guarded sequence.addTracks needs only video:0, audio:1, submix:0, audioAfter:last, audioType:stereo"));
+    if ops.iter().any(|o| o.command == "sequence.addTracks" && !audited_audio_track(&o.params) && !audited_video_track(&o.params)) {
+        return Err(bad("agent.apply", "guarded sequence.addTracks needs the exact appended stereo-audio or video-lane profile"));
     }
     let label = p["label"].as_str().unwrap_or("Poema edit");
     if label.is_empty() || label.len() > 256 {
@@ -1047,5 +1055,85 @@ mod appended_audio_track_tests {
         assert!(s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).is_err());
         assert!(Arc::ptr_eq(&before, &s.project));
         assert_eq!(state(&s), editor);
+    }
+}
+
+#[cfg(test)]
+mod appended_video_track_tests {
+    use super::*;
+    use filmcraft_project::{Track, TrackId, TrackKind};
+    fn demo() -> Session {
+        let mut s = Session::default();
+        let (p, q) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        s
+    }
+    fn operation() -> Value {
+        json!({"command":"sequence.addTracks","params":{"video":1,"audio":0,"submix":0,"videoAfter":"last"}})
+    }
+    #[test]
+    fn private_video_append_matches_independent_track_model_and_one_owned_undo() {
+        let mut s = demo();
+        let before = s.project.clone();
+        let active = s.state.active_sequence.unwrap();
+        let editor = serde_json::to_value((&s.state, &s.state.clipboard, &s.prefs)).unwrap();
+        let depth = s.history.undo.len();
+        let mut expected = (*before).clone();
+        let track_id = TrackId(expected.next_id);
+        expected.next_id += 1;
+        let q = expected.sequence_mut(active).unwrap();
+        q.video_tracks.push(Track::new(track_id, TrackKind::Video, format!("Video {}", q.video_tracks.len() + 1)));
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        let preview = s.execute("agent.preview", json!({"token":read["token"],"operations":[operation()]})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert!(events.try_recv().is_err());
+        s.execute("agent.document", json!({})).unwrap();
+        let committed = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&expected).unwrap());
+        assert_eq!(serde_json::to_value((&s.state, &s.state.clipboard, &s.prefs)).unwrap(), editor);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
+        assert!(events.try_recv().is_err());
+    }
+    #[test]
+    fn hostile_video_append_and_stale_preview_leave_no_prefix_or_allocated_lane() {
+        let mut s = demo();
+        let before = s.project.clone();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        let mut bad = vec![Value::Null, json!([]), json!({})];
+        let good = operation()["params"].clone();
+        for (key, values) in [
+            ("video", vec![json!(0), json!(2), json!(-1), json!(1.0)]),
+            ("audio", vec![json!(1), json!(null)]),
+            ("submix", vec![json!(1), json!(false)]),
+            ("videoAfter", vec![json!("first"), json!(0), json!(null)]),
+            ("extra", vec![json!(true)]),
+        ] {
+            for value in values {
+                let mut p = good.clone();
+                p[key] = value;
+                bad.push(p);
+            }
+        }
+        for key in ["video", "audio", "submix", "videoAfter"] {
+            let mut p = good.clone();
+            p.as_object_mut().unwrap().remove(key);
+            bad.push(p);
+        }
+        for params in bad {
+            assert!(s.execute("agent.preview", json!({"token":basis["token"],"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"sequence.addTracks","params":params}]})).is_err());
+            assert!(Arc::ptr_eq(&before, &s.project));
+        }
+        let preview = s.execute("agent.preview", json!({"token":basis["token"],"operations":[operation()]})).unwrap();
+        s.state.linked_selection = !s.state.linked_selection;
+        assert!(s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
     }
 }
