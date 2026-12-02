@@ -630,10 +630,17 @@ fn saved_audio_mixed_record_edges_derive_duration_without_rounding_it_or_overlap
 // B5 linked trims: original @1nspired generated bars/tone fixture. Expected
 // intervals below are independently derived from the requested source window.
 fn linked_trim_fixture() -> (Session, ItemId, u64, u64, u64, u64) {
+    linked_trim_fixture_on_separate_lanes(true)
+}
+fn linked_trim_fixture_on_separate_lanes(separate: bool) -> (Session, ItemId, u64, u64, u64, u64) {
     let (mut s, q, item) = fixture();
     s.execute("poema.setExtentPolicy", json!({"policy":"poema"})).unwrap();
     let first = s.execute("poema.insertComponents", intent(&s, item, 1, 3, 0, "trim_first")).unwrap();
-    let next = s.execute("poema.insertComponents", intent(&s, item, 4, 6, 1, "trim_next")).unwrap();
+    let mut next_intent = intent(&s, item, 4, 6, 1, "trim_next");
+    if separate {
+        next_intent["audioTrack"] = json!(s.project.sequence(q).unwrap().audio_tracks[1].id.0);
+    }
+    let next = s.execute("poema.insertComponents", next_intent).unwrap();
     let v = first["video"].as_u64().unwrap();
     let a = first["audio"].as_u64().unwrap();
     s.execute("poema.setCarrier",json!({"clip":v,"identity":{"id":"v_trim","handoffSpans":[{"carrier":"poema:sel_trim poema:bite_trim","sourceIn":TICKS_PER_SECOND.to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string()}]}})).unwrap();
@@ -710,4 +717,24 @@ fn malformed_linked_trims_leave_project_history_and_journal_untouched() {
         assert_eq!(s.history.undo.len(), depth);
         assert!(events.try_recv().is_err());
     }
+}
+
+#[test]
+fn link_off_ripple_cannot_slide_following_sound_over_parked_sound() {
+    let (mut s, _q, v, _a, _nv, _na) = linked_trim_fixture_on_separate_lanes(false);
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let error = s
+        .execute(
+            "poema.trimComponents",
+            json!({"clip":v,"sourceIn":(TICKS_PER_SECOND*3/2).to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string(),"unlinked":true}),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("overlap"), "{error}");
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+    assert!(events.try_recv().is_err());
 }
