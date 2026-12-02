@@ -194,6 +194,7 @@ fn allowed(id: &str) -> bool {
             | "poema.insertAudioTake"
             | "poema.calibrateAudioTake"
             | "poema.insertComponents"
+            | "poema.trimComponents"
             | "poema.setSyncOffset"
             | "poema.reframePicture"
             | "poema.setPictureFrame"
