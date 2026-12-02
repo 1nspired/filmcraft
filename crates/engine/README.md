@@ -56,3 +56,12 @@ source windows and unproved profiles remain refused. Original @1nspired tests
 use generated bars/tone and independent source/record intervals, journal/history
 and hostile parameter invariants. Final suite counts/pin belong in the paired
 PRs after qualification, not in this development note.
+
+Poema standard-composer history restores can start an `agent.previewVersionDraft`
+with the original ticket, exact sequence and immutable version. No client graph,
+file writes, live cut, history or Undo change during that read. It shares the
+bounded draft pool and original project/editor/history lease. Ordinary private
+command stages retain its provenance; final publication requires a new agent
+version stamp and editor-grounded restore reason. Held targets, changed sources,
+unarchived live cuts and differing unproved sequence annotations refuse. This
+adds no Windows file-lease support and changes no direct history/UI semantics.

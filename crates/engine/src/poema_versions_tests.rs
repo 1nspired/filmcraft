@@ -861,3 +861,42 @@ fn private_history_refuses_differing_sequence_annotations_instead_of_silent_stat
     assert!(Arc::ptr_eq(&s.project, &before));
     assert_eq!(s.history.undo.len(), depth);
 }
+
+#[test]
+fn private_history_draft_rejects_incomplete_or_foreign_final_stamps_without_publication() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let restore = s.execute("agent.previewVersionDraft", json!({"token":basis["token"],"sequence":id.0,"version":1})).unwrap();
+    for (key, value) in [("created", json!("")), ("reason", json!("")), ("restored_from", json!(2)), ("version", json!(2)), ("project_id", json!("p_foreign"))]
+    {
+        let mut meta: Value = serde_json::from_str(&before.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+        meta["root"] = json!({"version":3,"created":"2026-12-02T00:00:00Z","author":"agent","restored_from":1,"diff":{"author":"agent","restored_from":1,"restore_reason":"The editor requested the original cut."}});
+        meta["fields"] = json!(["version", "created", "author", "restored_from", "diff"]);
+        if key == "project_id" {
+            meta[key] = value;
+        } else if key == "reason" {
+            meta["root"]["diff"]["restore_reason"] = value;
+        } else {
+            meta["root"][key] = value;
+        }
+        let staged=s.execute("agent.previewDraft",json!({"token":basis["token"],"sequence":id.0,"basePreview":restore["preview"],"operations":[{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]})).unwrap();
+        assert!(
+            s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":staged["preview"]}))
+                .unwrap_err()
+                .to_string()
+                .contains("final new-version agent stamp")
+        );
+        s.execute("agent.discardPreview", json!({"preview":staged["preview"]})).unwrap();
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+}

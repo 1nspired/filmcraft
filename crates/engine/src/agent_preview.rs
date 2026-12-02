@@ -260,7 +260,16 @@ fn checked_restore_stamp(s: &Session, p: &Prepared) -> Result<()> {
         serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad("agent.commitPreview", "historical metadata missing"))?)
             .map_err(|e| bad("agent.commitPreview", e.to_string()))?;
     let reason = meta["root"]["diff"]["restore_reason"].as_str();
-    if meta["root"]["version"].as_u64().is_none_or(|v| v <= root.version)
+    let candidate = crate::poema_versions::address(&p.project, scope)?.ok_or_else(|| bad("agent.commitPreview", "restored version missing"))?;
+    let created = meta["root"]["created"].as_str();
+
+    if candidate.project != root.project
+        || candidate.alias != root.alias
+        || !created.is_some_and(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+        || !meta["fields"]
+            .as_array()
+            .is_some_and(|fields| ["version", "created", "author", "diff", "restored_from"].iter().all(|key| fields.iter().any(|v| v.as_str() == Some(*key))))
+        || meta["root"]["version"].as_u64().is_none_or(|v| v <= root.version)
         || meta["root"]["author"] != "agent"
         || meta["root"]["diff"]["author"] != "agent"
         || meta["root"]["restored_from"].as_u64() != Some(version)
