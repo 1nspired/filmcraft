@@ -626,3 +626,88 @@ fn saved_audio_mixed_record_edges_derive_duration_without_rounding_it_or_overlap
     }
     assert_eq!(s.project, before);
 }
+
+// B5 linked trims: original @1nspired generated bars/tone fixture. Expected
+// intervals below are independently derived from the requested source window.
+fn linked_trim_fixture() -> (Session, ItemId, u64, u64, u64, u64) {
+    let (mut s, q, item) = fixture();
+    s.execute("poema.setExtentPolicy", json!({"policy":"poema"})).unwrap();
+    let first = s.execute("poema.insertComponents", intent(&s, item, 1, 3, 0, "trim_first")).unwrap();
+    let next = s.execute("poema.insertComponents", intent(&s, item, 4, 6, 1, "trim_next")).unwrap();
+    let v = first["video"].as_u64().unwrap();
+    let a = first["audio"].as_u64().unwrap();
+    s.execute("poema.setCarrier",json!({"clip":v,"identity":{"id":"v_trim","handoffSpans":[{"carrier":"poema:sel_trim poema:bite_trim","sourceIn":TICKS_PER_SECOND.to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string()}]}})).unwrap();
+    (s, q, v, a, next["video"].as_u64().unwrap(), next["audio"].as_u64().unwrap())
+}
+#[test]
+fn linked_trim_crops_sound_and_carries_following_hosts_in_one_complete_undo() {
+    let (mut s, q, v, a, nv, na) = linked_trim_fixture();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let result = s
+        .execute("poema.trimComponents", json!({"clip":v,"sourceIn":(TICKS_PER_SECOND*3/2).to_string(),"sourceOut":(TICKS_PER_SECOND*5/2).to_string()}))
+        .unwrap();
+    let mut expected = (*before).clone();
+    let seq = expected.sequence_mut(q).unwrap();
+    for id in [v, a] {
+        let c = seq.find_item_mut(ClipId(id)).unwrap().1;
+        c.source_in = Tick(TICKS_PER_SECOND * 3 / 2);
+        c.duration = Tick(TICKS_PER_SECOND);
+    }
+    seq.find_item_mut(ClipId(v)).unwrap().1.identity.as_mut().unwrap().protection = Some("human".into());
+    for id in [nv, na] {
+        seq.find_item_mut(ClipId(id)).unwrap().1.start = Tick(TICKS_PER_SECOND);
+    }
+    assert_eq!(*s.project, expected);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(result["removed"], json!([]));
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.trimComponents");
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+}
+#[test]
+fn link_off_head_trim_parks_sound_and_records_sync_without_changing_its_source() {
+    let (mut s, q, v, a, nv, na) = linked_trim_fixture();
+    let before = s.project.clone();
+    s.execute(
+        "poema.trimComponents",
+        json!({"clip":v,"sourceIn":(TICKS_PER_SECOND*3/2).to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string(),"unlinked":true}),
+    )
+    .unwrap();
+    assert_eq!(clip(&s, q, a), before.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1);
+    assert_eq!(clip(&s, q, v).duration, Tick(TICKS_PER_SECOND * 3 / 2));
+    for id in [nv, na] {
+        assert_eq!(clip(&s, q, id).start, Tick(TICKS_PER_SECOND * 3 / 2));
+    }
+    let links = ComponentLinks::read(&s.project, q).unwrap().unwrap();
+    let group = links.groups.iter().find(|g| g.members.contains(&a.to_string())).unwrap();
+    assert_eq!(group.offsets[&a.to_string()], (TICKS_PER_SECOND / 2).to_string());
+    assert_eq!(group.sync_offsets[&a.to_string()], (-TICKS_PER_SECOND / 2).to_string());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+#[test]
+fn malformed_linked_trims_leave_project_history_and_journal_untouched() {
+    let (mut s, _q, v, _a, _nv, _na) = linked_trim_fixture();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    for params in [
+        json!({}),
+        json!({"clip":u64::MAX,"sourceIn":"0","sourceOut":"1"}),
+        json!({"clip":v,"sourceIn":"01","sourceOut":"2"}),
+        json!({"clip":v,"sourceIn":"-1","sourceOut":"2"}),
+        json!({"clip":v,"sourceIn":"2","sourceOut":"1"}),
+        json!({"clip":v,"sourceIn":"0","sourceOut":i64::MAX.to_string()}),
+        json!({"clip":v,"sourceIn":"0","sourceOut":"1","replacement":{}}),
+    ] {
+        assert!(s.execute("poema.trimComponents", params).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        assert!(events.try_recv().is_err());
+    }
+}

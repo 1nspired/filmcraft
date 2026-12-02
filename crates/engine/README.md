@@ -41,3 +41,18 @@ Native proposal history (schema22) is essential project-envelope state, separate
 Proposal use establishes immutable native versions for its namespace; new cuts in a proposal-bearing project join that archive. Before proposal use, ordinary native edits retain their existing logical version/Undo behavior. Imported historical floors still reserve legacy ids. The archive is not a silent global rollout of B12 historical checkout; untransferred graphs continue to refuse.
 
 `poema.retimePicture` consumes an explicit source interval, positive sequence frame count and integer milli-speed (100..4000). The ordinary native clone/check/Undo path validates forward unlinked unlocked video, frame/grid/overflow bounds, exact rational speed/span agreement and available media. It changes only the named clip’s source geometry, speed and duration; linked sound/ripple/protection policy is not invented by this command. Guarded batches admit it in memory, preserving atomic refusal and concurrent read tickets. The paired host picture-retime/fit-to-fill proof and exact pinned renderer gates are required before enabling those callers. Existing native Speed/Duration menus, codecs, default behavior and license notices stay intact.
+
+
+`poema.trimComponents` is the bounded explicit linked-trim transaction. Source
+requests are canonical integer ticks; Native computes selected/coupled windows,
+spine ripple/gaps and recorded placement/sync intent on a private clone. It
+preserves source intervals when linked selection is off, carries following
+hosts from canonical intent, removes uncovered partners and validates the whole
+sequence/link state before one project edit/Undo. Ordinary `timeline.trim`
+behavior is unchanged. The Node adapter and independent actual Legacy plus
+frame/PCM acceptance are in a separate paired host worktree; this new command
+alone does not enable a caller. Implicit audio materialization, rich automation,
+source windows and unproved profiles remain refused. Original @1nspired tests
+use generated bars/tone and independent source/record intervals, journal/history
+and hostile parameter invariants. Final suite counts/pin belong in the paired
+PRs after qualification, not in this development note.
