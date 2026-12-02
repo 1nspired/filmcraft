@@ -64,6 +64,8 @@ mod poema_extent;
 mod poema_framing;
 #[cfg(test)]
 mod poema_framing_tests;
+#[cfg(test)]
+mod poema_hold_current_tests;
 mod poema_human_trim;
 mod poema_metadata;
 mod poema_monitor;
