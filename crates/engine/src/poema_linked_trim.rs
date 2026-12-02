@@ -1,7 +1,7 @@
 //! Original @1nspired implementation of Poema's explicit linked-trim contract.
 //! Native intervals and canonical offsets own the edit; no replacement JSON.
 use crate::{EngineError, Result, Session, commands::bad};
-use filmcraft_project::{ClipId, ComponentLinks, ItemId, ItemKind, ProgramExtentPolicy, Sequence, TrackItem, TrackKind, link_address, link_tick};
+use filmcraft_project::{ClipId, ItemKind, ProgramExtentPolicy, Sequence, TrackItem, TrackKind, link_address, link_tick};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,7 +122,11 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let mut video_sources = BTreeSet::new();
     for item in s.project.items.values() {
         if let ItemKind::Media(media) = &item.kind {
-            if let Some(n) = crate::media_duration(&s.project, &s.media, item.id) {
+            // Native stills and generated sources have no finite media edge.
+            // A missing duration on any other source remains a refusal.
+            let length = crate::media_duration(&s.project, &s.media, item.id)
+                .or_else(|| matches!(media.info.kind, filmcraft_media::MediaKind::Still | filmcraft_media::MediaKind::Synthetic).then_some(Tick::MAX));
+            if let Some(n) = length {
                 lengths.insert(item.id, n);
             }
             if media.info.video.is_some() {
