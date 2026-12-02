@@ -46,12 +46,12 @@ fn tick(text: &str) -> Result<Tick> {
 fn plus(a: Tick, b: Tick) -> Result<Tick> {
     a.0.checked_add(b.0).filter(|n| (0..=Tick::MAX.0).contains(n)).map(Tick).ok_or_else(|| bad(CMD, "record interval outside native range"))
 }
-fn own_links(p: &filmcraft_project::Project, id: ItemId) -> Result<ComponentLinks> {
+pub(super) fn own_links(p: &filmcraft_project::Project, id: ItemId) -> Result<ComponentLinks> {
     let state = ComponentLinks::read(p, id).map_err(|e| bad(CMD, e))?.unwrap_or(ComponentLinks { schema: 1, groups: vec![] });
     state.check(p.sequence(id).ok_or(EngineError::NoSequence)?).map_err(|e| bad(CMD, e))?;
     Ok(state)
 }
-fn save_links(p: &mut filmcraft_project::Project, id: ItemId, links: &ComponentLinks) -> Result<()> {
+pub(super) fn save_links(p: &mut filmcraft_project::Project, id: ItemId, links: &ComponentLinks) -> Result<()> {
     let raw = serde_json::to_string(links).map_err(|e| bad(CMD, e.to_string()))?;
     if raw.len() > 65536 {
         return Err(bad(CMD, "canonical links exceed 64 KiB"));
@@ -60,7 +60,7 @@ fn save_links(p: &mut filmcraft_project::Project, id: ItemId, links: &ComponentL
     p.item_mut(id).ok_or(EngineError::NoSequence)?.metadata.insert(filmcraft_project::COMPONENT_LINKS_KEY.into(), raw);
     Ok(())
 }
-fn neutral(q: &Sequence) -> Result<()> {
+pub(super) fn neutral(q: &Sequence) -> Result<()> {
     if q.all_tracks().any(|t| {
         !t.transitions.is_empty() || t.items.iter().any(|c| c.group.is_some() || !c.markers.is_empty() || c.multicam.is_some() || c.essential.is_some())
     }) {
@@ -142,10 +142,13 @@ fn rewrite_link(q: &mut Sequence, links: &mut ComponentLinks, original: &TrackIt
 /// Geometry-only native overwrite. Editorial pin/rationale/instance aliases are
 /// finished through the existing carrier command on the same private batch.
 fn overwrite(q: &mut Sequence, links: &mut ComponentLinks, track: TrackId, start: Tick, end: Tick, next: &mut u64) -> Result<Vec<Value>> {
+    overwrite_ranges(q, links, track, &[(start, end)], next)
+}
+pub(super) fn overwrite_ranges(q: &mut Sequence, links: &mut ComponentLinks, track: TrackId, ranges: &[(Tick, Tick)], next: &mut u64) -> Result<Vec<Value>> {
     let old = q.track(track).ok_or_else(|| bad(CMD, "audio destination missing"))?.items.clone();
     let mut result = vec![];
     for original in old {
-        if start.0 >= original.end().0 - EPS || end.0 <= original.start.0 + EPS {
+        if !ranges.iter().any(|(start, end)| start.0 < original.end().0 - EPS && end.0 > original.start.0 + EPS) {
             continue;
         }
         if original.speed != 1.0
@@ -156,12 +159,24 @@ fn overwrite(q: &mut Sequence, links: &mut ComponentLinks, track: TrackId, start
         {
             return Err(bad(CMD, "overwriting this source/curve/fade profile needs its preservation proof"));
         }
-        let mut spans = vec![];
-        if start.0 > original.start.0 + 1 {
-            spans.push((original.start, Tick(start.0.min(original.end().0))));
-        }
-        if end.0 < original.end().0 - 1 {
-            spans.push((Tick(end.0.max(original.start.0)), original.end()));
+        let mut spans = vec![(original.start, original.end())];
+        for &(start, end) in ranges {
+            spans = spans
+                .into_iter()
+                .flat_map(|(a, b)| {
+                    if start >= b || end <= a {
+                        return vec![(a, b)];
+                    }
+                    let mut kept = vec![];
+                    if start.0 > a.0 + 1 {
+                        kept.push((a, start.min(b)));
+                    }
+                    if end.0 < b.0 - 1 {
+                        kept.push((end.max(a), b));
+                    }
+                    kept
+                })
+                .collect();
         }
         let mut pieces = vec![];
         for (index, (a, b)) in spans.into_iter().enumerate() {

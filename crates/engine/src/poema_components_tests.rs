@@ -313,3 +313,109 @@ fn retimed_picture_has_no_sound_and_a_later_av_insert_preserves_it() {
         assert_eq!(clip(&s, q, normal[key].as_u64().unwrap()).start, Tick(2 * TICKS_PER_SECOND));
     }
 }
+
+#[test]
+fn audio_take_union_replaces_parts_once_and_keeps_one_undo_journal_event() {
+    let (mut s, _q, item) = fixture();
+    let other = {
+        let p = Arc::make_mut(&mut s.project);
+        let mut copy = p.item(item).unwrap().clone();
+        let id = ItemId(p.alloc_id());
+        copy.id = id;
+        p.items.insert(id, copy);
+        id
+    };
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    let place = |s: &mut Session, source: ItemId, start: i64, end: i64| {
+        s.execute("poema.insertComponents", json!({"item":source.0,"video":false,"audio":true,"audioTrack":track.0,"sourceIn":"0","sourceOut":((end-start)*TICKS_PER_SECOND).to_string(),"start":(start*TICKS_PER_SECOND).to_string()})).unwrap()
+    };
+    let bed = place(&mut s, item, 0, 8);
+    // The group consists of `other`; only its own prior placements are removed.
+    let old = place(&mut s, other, 10, 11);
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let out = s.execute("poema.insertAudioTake",json!({"track":track.0,"driftTenMillionths":0,"parts":[{"item":other.0,"sourceIn":"0","sourceOut":(2*TICKS_PER_SECOND).to_string(),"start":(2*TICKS_PER_SECOND).to_string()}]})).unwrap();
+    assert_eq!(out["removed"], json!([old["audio"]]));
+    assert_eq!(out["overwrites"][0]["original"], bed["audio"]);
+    assert_eq!(out["overwrites"][0]["pieces"].as_array().unwrap().len(), 2);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.insertAudioTake");
+    assert!(events.try_recv().is_err());
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+}
+#[test]
+fn audio_take_clock_retains_exact_source_out_and_survives_the_format() {
+    let (mut s, q, item) = fixture();
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    for drift in [-10000, 1340, 10000] {
+        let result=s.execute("poema.insertAudioTake",json!({"track":track.0,"driftTenMillionths":drift,"parts":[{"item":item.0,"sourceIn":"0","sourceOut":(2*TICKS_PER_SECOND).to_string(),"start":"0"}]})).unwrap();
+        let c = clip(&s, q, result["created"][0]["clip"].as_u64().unwrap());
+        assert_eq!(c.source_out(), Tick(2 * TICKS_PER_SECOND));
+        assert_eq!(c.speed, 1.0 + f64::from(drift) / 1e7);
+        assert!(((c.duration.0 as f64 / TICKS_PER_SECOND as f64) - 2.0 / c.speed).abs() <= 1e-6);
+        let encoded = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&encoded).unwrap().project, *s.project);
+    }
+}
+#[test]
+fn audio_take_bad_inputs_and_a_late_locked_source_leave_no_prefix() {
+    let (mut s, _, item) = fixture();
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    let part = json!({"item":item.0,"sourceIn":"0","sourceOut":TICKS_PER_SECOND.to_string(),"start":"0"});
+    for bad in [
+        json!({"track":track.0,"parts":[],"driftTenMillionths":0}),
+        json!({"track":track.0,"parts":[part.clone(),part.clone()],"driftTenMillionths":0}),
+        json!({"track":track.0,"parts":[part.clone()],"driftTenMillionths":i32::MIN}),
+        json!({"track":u64::MAX,"parts":[part.clone()],"driftTenMillionths":0}),
+    ] {
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        assert!(s.execute("poema.insertAudioTake", bad).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    s.execute("poema.insertAudioTake", json!({"track":track.0,"parts":[part.clone()],"driftTenMillionths":0})).unwrap();
+    s.execute("timeline.setTrack", json!({"track":track.0,"locked":true})).unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    assert!(s.execute("poema.insertAudioTake", json!({"track":track.0,"parts":[part],"driftTenMillionths":0})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
+}
+#[test]
+fn audio_take_separated_parts_carve_one_neighbour_into_three_pieces() {
+    let (mut s, q, item) = fixture();
+    let mut parts = vec![];
+    for start in [1, 4] {
+        let p = Arc::make_mut(&mut s.project);
+        let mut copy = p.item(item).unwrap().clone();
+        let id = ItemId(p.alloc_id());
+        copy.id = id;
+        p.items.insert(id, copy);
+        parts.push(json!({"item":id.0,"sourceIn":"0","sourceOut":TICKS_PER_SECOND.to_string(),"start":(start*TICKS_PER_SECOND).to_string()}));
+    }
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    let bed = s
+        .execute(
+            "poema.insertComponents",
+            json!({"item":item.0,"video":false,"audio":true,"audioTrack":track.0,"sourceIn":"0","sourceOut":(6*TICKS_PER_SECOND).to_string(),"start":"0"}),
+        )
+        .unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let out = s.execute("poema.insertAudioTake", json!({"track":track.0,"parts":parts,"driftTenMillionths":0})).unwrap();
+    assert_eq!(out["overwrites"].as_array().unwrap().len(), 1);
+    assert_eq!(out["overwrites"][0]["original"], bed["audio"]);
+    assert_eq!(out["overwrites"][0]["pieces"].as_array().unwrap().len(), 3);
+    let spans =
+        s.project.sequence(q).unwrap().audio_tracks[0].items.iter().map(|c| (c.start.0 / TICKS_PER_SECOND, c.end().0 / TICKS_PER_SECOND)).collect::<Vec<_>>();
+    assert_eq!(spans, vec![(0, 1), (1, 2), (2, 4), (4, 5), (5, 6)]);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
