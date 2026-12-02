@@ -183,6 +183,8 @@ fn allowed(id: &str) -> bool {
             | "poema.replacePicture"
             | "poema.linkComponents"
             | "poema.insertComponents"
+            | "poema.reframePicture"
+            | "poema.setPictureFrame"
             | "poema.unlinkComponents"
             | "poema.patchClip"
             | "poema.setChannelSum"
@@ -467,6 +469,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
+        spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
+        spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
         spec("poema.linkComponents", "Link components", crate::poema_component_links::link, true),
         spec("poema.unlinkComponents", "Unlink components", crate::poema_component_links::unlink, true),
         spec("poema.replacePicture", "Replace picture source", crate::poema_replace::set, true),

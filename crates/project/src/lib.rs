@@ -12,6 +12,8 @@
 mod clip_identity;
 mod component_links;
 pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
+mod framing;
+pub use framing::{FRAME_LAYOUT_KEY, FrameLayout, PicturePose, REFRAME_KEY, Reframe};
 mod program_extent;
 mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};

@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -50,6 +50,14 @@ fn has_carrier_mapping(value: &Value, depth: usize) -> Result<bool, FormatError>
 }
 fn has_component_links(project: &Project) -> bool {
     project.items.values().any(|item| item.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY))
+}
+fn has_framing(project: &Project) -> bool {
+    project.items.iter().any(|(&id, item)| {
+        item.metadata.contains_key(filmcraft_project::FRAME_LAYOUT_KEY)
+            || project.sequence(id).is_some_and(|q| {
+                q.all_tracks().any(|t| t.items.iter().any(|c| c.identity.as_ref().is_some_and(|i| i.annotations.contains_key(filmcraft_project::REFRAME_KEY))))
+            })
+    })
 }
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
@@ -221,6 +229,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         return Err(error("canonical link intent requires Poema extension version 4"));
     }
     filmcraft_project::ComponentLinks::validate_project(&loaded.project).map_err(error)?;
+    if extension_version < 5 && (has_framing(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_framing(&v.snapshot))) {
+        return Err(error("native picture framing requires Poema extension version 5"));
+    }
     for versions in history.versions.values() {
         for version in versions.values() {
             filmcraft_project::ComponentLinks::validate_project(&version.snapshot).map_err(error)?;
