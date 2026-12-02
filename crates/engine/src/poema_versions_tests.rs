@@ -767,8 +767,7 @@ fn private_historical_draft_has_no_live_prefix_and_one_final_stamped_undo() {
     let target = expected.item_mut(id).unwrap();
     target.kind = saved.kind.clone();
     target.metadata.insert(crate::poema_metadata::KEY.into(), saved.metadata[crate::poema_metadata::KEY].clone());
-    let mut independent = Session::default();
-    independent.project = Arc::new(expected);
+    let mut independent = Session { project: Arc::new(expected), ..Default::default() };
     let document = crate::native_document::read(&mut independent, &Value::Null).unwrap();
     assert_eq!(draft["document"]["project"], document["project"]);
     assert!(Arc::ptr_eq(&s.project, &before));
