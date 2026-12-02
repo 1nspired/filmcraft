@@ -403,3 +403,9 @@ caption lane). It must name every physical lane exactly once and cannot reorder
 lanes within any kind. Actual native audio/video lane order still determines
 mixing and compositing. Old readers refuse this presentation state even if an
 audition map is absent; the order participates in normal native Undo.
+
+Retained current audition state marks a project as managed even when no item
+retains editorial metadata. Save/open/copy keep the existing Unix file lease;
+non-Unix save/copy/autosave refuse before any write. Ordinary empty-map projects
+retain their existing ownership behavior. The synthetic ownership test runs on
+every platform, asserting the intended lease or refusal without a cfg skip.
