@@ -191,6 +191,76 @@ fn overwrite(q: &mut Sequence, links: &mut ComponentLinks, track: TrackId, start
     }
     Ok(result)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncOffset {
+    clip: u64,
+    offset: String,
+}
+/// Change relationship intent, then address the sound from its picture and
+/// baseline, never by adding a delta to its previous audio position.
+pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
+    const SYNC: &str = "poema.setSyncOffset";
+    const MICRO: i64 = 254016;
+    let request: SyncOffset = serde_json::from_value(params.clone()).map_err(|e| bad(SYNC, e.to_string()))?;
+    if request.offset.len() > 32 {
+        return Err(bad(SYNC, "sync offset exceeds its bound"));
+    }
+    let offset = link_tick(&request.offset).map_err(|e| bad(SYNC, e))?;
+    if offset.0 % MICRO != 0 {
+        return Err(bad(SYNC, "sync intent needs exact saved-precision seconds"));
+    }
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let clip = ClipId(request.clip);
+    s.edit("Set linked sound sync offset", move |p, _| {
+        let mut q = p.sequence(sequence).ok_or(EngineError::NoSequence)?.clone();
+        neutral(&q)?;
+        if !q.audio_crossfades.is_empty() || !q.program_transitions.is_empty() || i128::from(offset.0).abs() > i128::from(q.settings.frame_rate.tick_of(240).0) + i128::from(MICRO / 2) {
+            return Err(bad(SYNC, "need a plain canonical offset within 240 sequence frames"));
+        }
+        let (track, _) = q.find_item(clip).ok_or_else(|| bad(SYNC, "audio component missing"))?;
+        if q.track(track).is_none_or(|t| t.kind != TrackKind::Audio || t.locked) {
+            return Err(bad(SYNC, "sync offset needs an unlocked audio component"));
+        }
+        let mut links = own_links(p, sequence)?;
+        let key = clip.0.to_string();
+        let group = links.groups.iter_mut().find(|g| g.members.contains(&key)).ok_or_else(|| bad(SYNC, "audio component has no canonical picture relationship"))?;
+        let host = group
+            .members
+            .iter()
+            .filter_map(|member| link_address(member).ok())
+            .filter_map(|id| q.find_item(ClipId(id)))
+            .find(|(track, _)| q.track(*track).is_some_and(|t| t.kind == TrackKind::Video))
+            .map(|(_, c)| c.start)
+            .ok_or_else(|| bad(SYNC, "linked picture missing"))?;
+        let baseline = link_tick(group.offsets.get(&key).ok_or_else(|| bad(SYNC, "canonical baseline missing"))?).map_err(|e| bad(SYNC, e))?;
+        group.sync_offsets.insert(key, offset.0.to_string());
+        let value = i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0);
+        // Poema settleSeconds: within one microsecond use the exact record
+        // frame, otherwise retain saved six-decimal sound timing. Intent stays
+        // the requested microsecond value, independently of physical placement.
+        let unit = i128::from(q.settings.frame_rate.tick_of(1).0);
+        let edge = (2 * value + unit).div_euclid(2 * unit) * unit;
+        let settled = if (value - edge).abs() < i128::from(MICRO) { edge.to_string() } else { saved_offset(value)? };
+        let start = Tick(settled.parse::<i64>().ok().filter(|n| (Tick::MIN.0..=Tick::MAX.0).contains(n)).ok_or_else(|| bad(SYNC, "linked start outside native range"))?);
+        let target = q.track_mut(track).ok_or_else(|| bad(SYNC, "audio track missing"))?;
+        let index = target.items.iter().position(|c| c.id == clip).ok_or_else(|| bad(SYNC, "audio component missing"))?;
+        let mut moving = target.items.remove(index);
+        let before = moving.start;
+        let end = Tick(start.0.checked_add(moving.duration.0).filter(|n| (Tick::MIN.0..=Tick::MAX.0).contains(n)).ok_or_else(|| bad(SYNC, "linked end outside native range"))?);
+        let mut next = p.next_id;
+        let overwritten = overwrite(&mut q, &mut links, track, start, end, &mut next)?;
+        moving.start = start;
+        let target = q.track_mut(track).ok_or_else(|| bad(SYNC, "audio track missing"))?;
+        target.items.push(moving);
+        target.items.sort_by_key(|c| c.start);
+        q.check().map_err(|e| bad(SYNC, e))?;
+        p.next_id = next;
+        *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
+        save_links(p, sequence, &links)?;
+        Ok(json!({"clip":clip.0,"offset":offset.0.to_string(),"before":before.0.to_string(),"audioStart":start.0.to_string(),"audioEnd":end.0.to_string(),"overwrites":overwritten}))
+    })
+}
 pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
     let i: Intent = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     if !i.video && !i.audio || !(100..=4000).contains(&i.speed_milli) || i.audio && i.speed_milli != 1000 || i.channels.len() > 2 {
