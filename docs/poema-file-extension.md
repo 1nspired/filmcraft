@@ -137,3 +137,30 @@ in code, credited @1nspired. Existing platform lease refusals remain unchanged.
 `Sequence.audio_crossfades` binds typed original fade-side values and editorial property presence to ordinary native `TransitionId`s. The registered `poema.audioCrossfade` command owns add, replacement and removal; the normal native transition renderer plays source handles around a clean join. There is no overlapping second clip graph. Poema's read-only view derives the equivalent explicit handle spans from the native transition. Original source/carrier windows stay native and exact.
 
 The shared clone-and-check path rejects a raw edit that would stale this ownership until structural cleanup has its own proof. Unproved overlapping transition windows, linked/implicit components and rich import remain refused. The extension covers both live graphs and archived versions. Readers v1–6 cannot silently discard it; upstream schema19 and craft-libs are unchanged. Empty default state preserves ordinary FilmCraft behavior. Existing v1–6 files without new state still load. Managed-file lease policy remains Unix-only.
+
+
+## Chapter identity and cue evidence (existing metadata envelope)
+
+Ordinary native Marker fields own exact ticks, name, comment and color. The
+`poema.chapterMarkers.v1` sequence-item metadata table retains existing Poema
+ids, field presence, color spelling and bounded editorial evidence. Its basis
+is an engine-produced refusal receipt: it never supplies projected timing.
+Unproved native marker changes that move outside the evidence command cannot
+silently present stale cue verification to Poema. The native marker edit/delete
+commands update the table in their same checked Undo step; ordinary projects
+and source markers with no table keep their existing behavior.
+
+This uses existing generic essential metadata, including archived graphs, with
+no new project field, upstream schema, craft-libs fork or global extension bump.
+It introduces no audible state. The existing mandatory Poema discriminator is
+unchanged. Managed-file leases remain Unix-only. Native import preserves exact
+saved marker time rather than applying the clip record-edge conform rule.
+Public move intent follows ECMAScript toFixed(3), evaluated natively from the
+exact binary64 rational; the raw request determines the existing half-millisecond
+evidence-invalidation threshold before that rounding. Endpoint rounding may
+place a marker slightly beyond the program, as the unchanged Poema route does.
+
+The bounded profile refuses range/kind/URL/author changes to managed chapter markers,
+unknown identities, oversized evidence and unsupported field shapes. Complete
+public-host, readBack and synthetic render qualification is a separate gate;
+these primitives do not enable a real film or general compound marker edits.
