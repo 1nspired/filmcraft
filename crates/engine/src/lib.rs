@@ -45,6 +45,8 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+#[cfg(test)]
+mod poema_assembly_tests;
 mod poema_audio_crossfades;
 #[cfg(test)]
 mod poema_audio_crossfades_tests;

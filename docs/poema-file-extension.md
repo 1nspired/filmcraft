@@ -14,6 +14,14 @@ Synthetic original fixtures in crates/format/src/poema_extension_tests.rs indepe
 
 ## Platforms and managed file leases
 
+Single-song assembly receipts use extension v8 only when their native essential
+audit index is nonempty. The index names a retained immutable sequence version
+and its canonical `assembly_<alias>_v<version>.json` report; it never supplies a
+cut. It survives cut Undo like the existing project-level ruling audit, and
+does not alter a held proposal's signature. Readers without v8 support refuse
+clearly; upstream schema numbers and craft-libs stay unchanged. Projects without
+this state retain the existing v7 envelope and v1–7 compatibility.
+
 Poema-managed files are Unix-only (macOS, Linux and FreeBSD) until Windows managed leases receive their own proof. On non-Unix platforms, including Windows, save, save-copy, managed autosave and recovery refuse with `managed file leases are not proved on this platform` before writing, replacing a file or installing recovered state. Saved and unsaved recovery candidates, including their essential history and pending approval pointer, remain intact. Ordinary FilmCraft projects do not acquire this Poema restriction.
 
 The save/open and autosave/crash-recovery tests run on every platform: Unix retains the complete archive and pending-pointer round-trip assertions; non-Unix verifies the intended refusal, unchanged in-memory state and unchanged directory entries, bytes and metadata. Synthetic recovery journals are original @1nspired fixtures; no client data is used.

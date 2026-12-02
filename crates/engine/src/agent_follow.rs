@@ -19,6 +19,22 @@ struct Append {
     entries: Vec<Value>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Creation {
+    name: String,
+    frame: Value,
+    #[serde(default)]
+    metadata: Option<Value>,
+    #[serde(default)]
+    record: Option<Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssemblyAudit {
+    sequence: u64,
+    version: u64,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     token: String,
@@ -31,6 +47,12 @@ struct Request {
     /// follow-audit entry. Each address must also have a real edit scope.
     #[serde(default)]
     archive_scopes: Vec<u64>,
+    /// Creation runs on the same private clone BEFORE the explicit scopes.
+    /// Empty preflight previews may omit aliases, but no live prefix is sent.
+    #[serde(default)]
+    creations: Vec<Creation>,
+    #[serde(default)]
+    assembly_audits: Vec<AssemblyAudit>,
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
     let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
@@ -41,8 +63,10 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.scopes.len() > 64
         || r.follow_appends.len() > 64
         || r.archive_scopes.len() > 64
+        || r.creations.len() > 1
+        || r.assembly_audits.len() > 1
         || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
-        || r.scopes.is_empty() && r.follow_appends.is_empty()
+        || r.scopes.is_empty() && r.follow_appends.is_empty() && r.creations.is_empty() && r.assembly_audits.is_empty()
     {
         return Err(bad(CMD, "need bounded scopes or follow appends and an explicit read ticket"));
     }
@@ -53,6 +77,31 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.state = s.state.clone();
     staged.media = s.media.clone();
     staged.prefs = s.prefs.clone();
+    for creation in r.creations {
+        let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":false}))?;
+        let id = made["sequence"].as_u64().ok_or_else(|| bad(CMD, "native creation returned no sequence"))?;
+        if creation.metadata.is_some() != creation.record.is_some() {
+            return Err(bad(CMD, "created sequence aliases and record must be initialized together"));
+        }
+        if let Some(metadata) = creation.metadata {
+            staged.execute("poema.setSequenceMetadata", json!({"sequence":id,"metadata":metadata}))?;
+        }
+        if let Some(mut record) = creation.record {
+            let record = record.as_object_mut().ok_or_else(|| bad(CMD, "created sequence record must be an object"))?;
+            if record.contains_key("sequence") {
+                return Err(bad(CMD, "created record cannot redirect its native sequence"));
+            }
+            record.insert("sequence".into(), json!(id));
+            staged.execute("poema.setSequenceRecord", Value::Object(record.clone()))?;
+        }
+    }
+    // Preserve the actual empty-v0 graph of a newly created sequence, rather
+    // than fabricating it from the later populated cut or a Node document.
+    let initial = staged.project.clone();
+    let mut archive_basis = Session::new(s.services.clone());
+    archive_basis.agent_bridge.staging = true;
+    archive_basis.project = initial;
+    archive_basis.sequence_history = s.sequence_history.clone();
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     for scope in r.scopes {
@@ -70,7 +119,8 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         }
     }
     for id in &archived {
-        let before = poema_versions::address(&s.project, ItemId(*id))?.ok_or_else(|| bad(CMD, "archive scope needs native editorial identity/version"))?;
+        let before =
+            poema_versions::address(&archive_basis.project, ItemId(*id))?.ok_or_else(|| bad(CMD, "archive scope needs native editorial identity/version"))?;
         let after = poema_versions::address(&staged.project, ItemId(*id))?.ok_or_else(|| bad(CMD, "archive scope needs native editorial identity/version"))?;
         if before.version == after.version {
             return Err(bad(CMD, "archive scope requires a changed editorial version"));
@@ -78,7 +128,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     }
     let addressed: Vec<_> =
         r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
-    let mut history = (*poema_versions::captured_follows(s, &staged.project, &addressed)?).clone();
+    let mut history = (*poema_versions::captured_follows(&archive_basis, &staged.project, &addressed)?).clone();
     seen.clear();
     for append in r.follow_appends {
         if !seen.insert(append.sequence) || append.entries.is_empty() {
@@ -118,6 +168,25 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
             prior.drain(..prior.len() - 300);
         }
         history.follow_records.insert(key, prior);
+    }
+    for audit in r.assembly_audits {
+        let id = ItemId(audit.sequence);
+        let address = poema_versions::address(&staged.project, id)?.ok_or_else(|| bad(CMD, "assembly audit needs native editorial identity"))?;
+        let item = staged.project.item(id).ok_or_else(|| bad(CMD, "assembly sequence missing"))?;
+        let record: Value = serde_json::from_str(item.metadata.get(crate::poema_sequences::RECORD_KEY).ok_or_else(|| bad(CMD, "assembly catalog missing"))?)
+            .map_err(|e| bad(CMD, e.to_string()))?;
+        if !record["props"]["style"]["assembly"].is_object() {
+            return Err(bad(CMD, "assembly audit requires a single-song assembly catalog"));
+        }
+        let key = SequenceHistory::key(&address.project, &address.alias).map_err(|e| bad(CMD, e))?;
+        if history.versions.get(&key).and_then(|versions| versions.get(&audit.version)).is_none_or(|version| version.native_sequence != id)
+            || history.assembly_audits.get(&key).is_some_and(|old| old.version > audit.version)
+        {
+            return Err(bad(CMD, "assembly audit must name a retained native version without regressing its publication"));
+        }
+        history
+            .assembly_audits
+            .insert(key, filmcraft_project::AssemblyAudit { version: audit.version, file: format!("assembly_{}_v{}.json", address.alias, audit.version) });
     }
     poema_versions::preflight(&staged.project, &history)?;
     staged.sequence_history = Arc::new(history);
