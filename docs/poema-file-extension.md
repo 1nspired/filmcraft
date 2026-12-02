@@ -372,3 +372,27 @@ legacy timeline/version pointers remain frozen. A missing drive blocks work;
 cleanup of known private preview ids waits for verified owner/drive checks; a
 blocked runtime first requires explicit reconciliation. No edit is replayed and
 the drive guard is never bypassed.
+
+## Editor audio-sync auditions (extension v12)
+
+The editor's propose/next/nudge actions audition recorder sound in the current
+cut and mute camera scratch, labelled proposed. They are distinct from held
+agent proposals and finishes: there is no acceptance action. The current
+`Project.poema_audio_sync` map is normal undoable native state, keyed by host
+film id, with bounded validated JSON values preserving the existing caller's
+rankings, rejected candidates and cumulative nudge. It is not an essential audit
+outside Undo and never supplies physical clip geometry.
+
+A project preview may update it only alongside an explicit nonempty edit scope
+owned by that film. A sequence-scoped batch still refuses project-state edits.
+Physical sound, scratch muting, and the global audition state publish together;
+one Undo restores their preceding state.
+
+Only files containing this state in the current project or retained archive
+require v12. The live map is extracted into the mandatory Poema extension, never
+upstream's core schema. Older readers refuse rather than dropping the audition.
+Malformed or mislabeled current/archive state refuses. Existing files retain
+their prior extension version; upstream numbering and craft-libs are unchanged.
+Version 11 is reserved for the separate, held film-format work and is explicitly
+unsupported on this branch; supporting it requires composing and qualifying that
+implementation, not accepting its number alone. Original fixtures: @1nspired.

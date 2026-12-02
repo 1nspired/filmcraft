@@ -63,6 +63,7 @@ fn retain(history: &mut SequenceHistory, snapshot: Arc<Project>, a: &Address) ->
         .map_err(|e| bad(CMD, e))
 }
 pub(crate) fn preflight(project: &Project, history: &SequenceHistory) -> Result<()> {
+    filmcraft_project::validate_audio_sync_state(project).map_err(|e| bad(CMD, e))?;
     history.validate_project(project).map_err(|e| bad(CMD, e))?;
     if !history.is_empty()
         && filmcraft_format::try_encode_with_history(project, None, Some(history), false).map_err(|e| bad(CMD, e.to_string()))?.len()

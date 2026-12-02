@@ -6,6 +6,50 @@ use filmcraft_project::{ClipIdentity, HandoffSpan, ItemKind, Keyframe, Label, Pa
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use std::{collections::BTreeMap, sync::Arc};
 
+fn audio_audition() -> String {
+    serde_json::json!({"state":"proposed","timeline":"q_fixture","rank":1,"reference":"camera","candidate":"recorder","peak":0.75,"confidence_10":7.5,"delta_s":0.25,"rejected":[],"candidates":[{"key":"recorder","asset_ids":["sound"],"delta_s":0.25,"peak":0.75,"rank":1,"reference":"camera","reference_name":"Own generated scratch"}]}).to_string()
+}
+#[test]
+fn current_and_archive_only_audio_auditions_require_v12_and_roundtrip_exactly() {
+    let (mut p, mut history) = fixture();
+    p.poema_audio_sync.insert("p_fixture".into(), audio_audition());
+    for versions in history.versions.values_mut() {
+        for version in versions.values_mut() {
+            Arc::make_mut(version).snapshot = Arc::new(p.clone());
+        }
+    }
+    for archive_only in [false, true] {
+        let live = if archive_only { fixture().0 } else { p.clone() };
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(wire["project"].get("poema_audio_sync").is_none());
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
+        for old in [7, 10, 11, 13] {
+            wire["poema_extension"]["version"] = serde_json::json!(old);
+            assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "mislabeled version {old}");
+        }
+    }
+}
+#[test]
+fn invalid_or_unwrapped_audio_audition_state_refuses_instead_of_being_dropped() {
+    let (mut p, _) = fixture();
+    p.poema_audio_sync.insert("p_fixture".into(), audio_audition());
+    let bytes = try_encode_with_history(&p, None, None, false).unwrap();
+    let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+    wire["project"]["poema_audio_sync"] = serde_json::to_value(&p.poema_audio_sync).unwrap();
+    assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("mandatory Poema extension"));
+    wire["format"] = serde_json::json!(FORMAT_ID);
+    wire.as_object_mut().unwrap().remove("poema_extension");
+    assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+    let mut malformed: Value = serde_json::from_str(&audio_audition()).unwrap();
+    malformed["candidate"] = serde_json::json!("missing");
+    p.poema_audio_sync.insert("p_fixture".into(), malformed.to_string());
+    assert!(try_encode_with_history(&p, None, None, false).is_err());
+}
+
 #[test]
 fn programme_envelopes_require_v6_in_live_and_archived_native_graphs() {
     let (mut p, mut history) = fixture();

@@ -59,6 +59,10 @@ struct Request {
     creations: Vec<Creation>,
     #[serde(default)]
     assembly_audits: Vec<AssemblyAudit>,
+    /// Undoable editor audition state, applied only in this explicit project
+    /// transaction, never as an escape from a sequence-scoped command batch.
+    #[serde(default)]
+    audio_sync: Option<Value>,
     /// Durable choice rows publish atomically with the sequence, outside cut Undo.
     #[serde(default)]
     fit_pick_appends: Vec<Append>,
@@ -148,6 +152,13 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         let (next, rows, _) = agent_bridge::stage_sequence(&staged, &json!({"label":label,"operations":scope.operations}), ItemId(scope.sequence))?;
         staged = next;
         results.extend(rows);
+    }
+    if let Some(state) = r.audio_sync {
+        let sequence = state.get("sequence").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "audio audition needs its explicit edited sequence"))?;
+        if !seen.contains(&sequence) {
+            return Err(bad(CMD, "audio audition must belong to an explicit nonempty edit scope"));
+        }
+        results.push(staged.execute("poema.setAudioSyncState", state)?);
     }
     let mut archived = BTreeSet::new();
     for id in r.archive_scopes {
