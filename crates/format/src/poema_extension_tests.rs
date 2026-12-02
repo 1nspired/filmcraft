@@ -35,6 +35,7 @@ fn fixture() -> (Project, SequenceHistory) {
         parent: Some("c_parent".into()),
         annotations: BTreeMap::from([("poema.gainCurve.by.v1".into(), "fixture".into())]),
         protection: Some("human".into()),
+        handoff_offset: filmcraft_time::Tick::ZERO,
         handoff_spans: vec![HandoffSpan { carrier: "poema:sel_synthetic poema:bite_synthetic".into(), source_in: Tick::ZERO, source_out: rate.tick_of(48) }],
     }));
     let seq = p.sequence_mut(q).unwrap();
@@ -173,7 +174,7 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             0 => {
                 wire.as_object_mut().unwrap().remove("poema_extension");
             }
-            1 => wire["poema_extension"]["version"] = serde_json::json!(2),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(3),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {
@@ -187,5 +188,79 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
         let r = std::panic::catch_unwind(|| decode(&bytes));
         assert!(r.is_ok());
         assert!(r.unwrap().is_err(), "mutation {mutation}");
+    }
+}
+
+#[test]
+fn extension_v1_migrates_carriers_with_zero_mapping_without_changing_upstream_schema() {
+    let (p, h) = fixture();
+    let mut v1: Value = serde_json::from_slice(&encode_with_history(&p, None, Some(&h), false)).unwrap();
+    // v1 used the same essential paths and omitted source mappings entirely.
+    v1["poema_extension"]["version"] = serde_json::json!(1);
+    let loaded = decode(&serde_json::to_vec(&v1).unwrap()).unwrap();
+    assert_eq!(loaded.project, p);
+    assert_eq!(loaded.history, h);
+    let upgraded: Value = serde_json::from_slice(&encode_with_history(&loaded.project, None, Some(&loaded.history), false)).unwrap();
+    assert_eq!(upgraded["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+    assert_eq!(upgraded["poema_extension"]["version"], 2);
+    assert_eq!(upgraded["poema_extension"]["state"], v1["poema_extension"]["state"]);
+    assert_eq!(upgraded["poema_extension"]["history"], v1["poema_extension"]["history"]);
+}
+fn mapped_fixture() -> (Project, SequenceHistory) {
+    let (mut p, mut h) = fixture();
+    for item in p.items.values_mut() {
+        if let ItemKind::Sequence(q) = &mut item.kind {
+            for track in Arc::make_mut(q).all_tracks_mut() {
+                for clip in &mut track.items {
+                    let end = clip.source_out();
+                    clip.identity.as_mut().unwrap().offset_carrier(Tick(-1)).unwrap();
+                    // The independent source tail, named curve handles and every
+                    // original evidence interval remain exactly as in fixture().
+                    assert_eq!(clip.source_out(), end);
+                }
+            }
+        }
+    }
+    for versions in h.versions.values_mut() {
+        for version in versions.values_mut() {
+            Arc::make_mut(version).snapshot = Arc::new(p.clone());
+        }
+    }
+    (p, h)
+}
+#[test]
+fn extension_v2_preserves_exact_signed_carrier_mapping_in_live_project_and_essential_history() {
+    let (p, h) = mapped_fixture();
+    let bytes = try_encode_with_history(&p, None, Some(&h), true).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+    assert_eq!(wire["poema_extension"]["version"], 2);
+    assert!(wire["poema_extension"]["state"].as_array().unwrap().iter().any(|entry| entry["value"]["handoffOffset"] == "-1"));
+    let loaded = decode(&bytes).unwrap();
+    assert_eq!(loaded.project, p);
+    assert_eq!(loaded.history, h);
+    assert_eq!(try_encode_with_history(&loaded.project, None, Some(&loaded.history), true).unwrap(), bytes);
+    let refusal = match craft_fcproj_format::decode::<Value>(&bytes) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("upstream must refuse required Poema state"),
+    };
+    assert!(refusal.contains("requires Poema extension support"), "{refusal}");
+}
+#[test]
+fn extension_v1_refuses_mislabeled_source_mapping_in_either_live_state_or_archive() {
+    let (p, h) = mapped_fixture();
+    let wire: Value = serde_json::from_slice(&try_encode_with_history(&p, None, Some(&h), false).unwrap()).unwrap();
+    for archive_only in [false, true] {
+        let mut bad = wire.clone();
+        bad["poema_extension"]["version"] = serde_json::json!(1);
+        if archive_only {
+            for entry in bad["poema_extension"]["state"].as_array_mut().unwrap() {
+                if let Some(identity) = entry["value"].as_object_mut() {
+                    identity.remove("handoffOffset");
+                }
+            }
+        }
+        let error = decode(&serde_json::to_vec(&bad).unwrap()).unwrap_err().to_string();
+        assert!(error.contains("version 2 is required"), "{error}");
     }
 }

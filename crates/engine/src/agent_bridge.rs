@@ -180,6 +180,7 @@ fn allowed(id: &str) -> bool {
             | "poema.setImportedSourceRange"
             | "poema.configureClip"
             | "poema.retimePicture"
+            | "poema.replacePicture"
             | "poema.patchClip"
             | "poema.setChannelSum"
             | "poema.setAudioFades"
@@ -462,6 +463,7 @@ fn spec(id: &'static str, label: &'static str, run: fn(&mut Session, &Value) -> 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
+        spec("poema.replacePicture", "Replace picture source", crate::poema_replace::set, true),
         spec("poema.retimePicture", "Retime picture to exact frames", crate::poema_retime::set, true),
         spec("poema.setMonitor", "Set native Poema audition", crate::poema_monitor::set, true),
         spec("agent.previewMonitor", "Preview guarded native audition", crate::poema_monitor::preview, false),

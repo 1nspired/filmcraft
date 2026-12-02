@@ -51,6 +51,7 @@ mod poema_extent;
 mod poema_human_trim;
 mod poema_metadata;
 mod poema_monitor;
+mod poema_replace;
 mod poema_retime;
 mod poema_scalar_curve;
 mod poema_sequences;
@@ -1252,6 +1253,7 @@ impl Session {
                 f(seq, &mut ctx, st)?
             };
             crate::poema_track_curve::reconcile_human(p, &previous_project, seq_id, human)?;
+            crate::poema_replace::reconcile_human(p, &previous_project, seq_id, human)?;
             p.next_id = next;
             if let Some(s) = p.sequence(seq_id) {
                 s.check().map_err(EngineError::Other)?;

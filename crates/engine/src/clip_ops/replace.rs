@@ -46,6 +46,10 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
     let ph = s.playhead();
     let targets = with_links(s, &clips_p(s, p));
     let src_channels = pi.as_media().and_then(|m| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default();
+    let human = !s.agent_bridge.staging;
+    let source_rate = pi
+        .as_media()
+        .and_then(|m| m.info.video.as_ref().map(|v| if m.info.kind == filmcraft_media::MediaKind::Still { s.sequence_rate() } else { v.frame_rate }));
     let (replaced, clamped) = s.edit_sequence("Replace With Clip", |q, _, _| {
         let (mut out, mut clamped) = (Vec::new(), Vec::new());
         for c in &targets {
@@ -70,8 +74,11 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             if src_in < Tick::ZERO {
                 return Err(EngineError::Other("not enough media before the Source monitor playhead to match the frame".into()));
             }
+            let keep_name = crate::poema_replace::carry(it, src_in, source_rate, human, true)?;
             it.item = new_item;
-            it.name = pi.name.clone();
+            if !keep_name {
+                it.name = pi.name.clone();
+            }
             it.label = pi.label;
             it.custom_label_color = pi.custom_label_color;
             it.source_in = src_in;

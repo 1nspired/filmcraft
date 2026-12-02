@@ -59,6 +59,7 @@ fn native_sequence_clone_copies_the_complete_current_item_without_touching_its_s
             parent: None,
             annotations: Default::default(),
             protection: Some("human".into()),
+            handoff_offset: filmcraft_time::Tick::ZERO,
             handoff_spans: vec![filmcraft_project::HandoffSpan {
                 carrier: "poema:s_clone poema:b_clone".into(),
                 source_in: clip.source_in,

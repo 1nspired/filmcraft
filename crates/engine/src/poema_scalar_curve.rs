@@ -400,6 +400,7 @@ mod tests {
                 parent: Some("c_parent".into()),
                 protection: None,
                 annotations: std::collections::BTreeMap::from([(crate::poema_metadata::KEY.into(), "{}".into())]),
+                handoff_offset: filmcraft_time::Tick::ZERO,
                 handoff_spans: Vec::new(),
             }));
             let before = serde_json::to_value(&s.project).unwrap();
