@@ -108,3 +108,9 @@ fade and block-held audio differences are diagnostics, not an emulation mode.
 
 Tests construct original colour-matte/analytic sound and command/format fixtures
 in code, credited @1nspired. Existing platform lease refusals remain unchanged.
+
+## Audio crossfade provenance (Poema extension v7)
+
+`Sequence.audio_crossfades` binds typed original fade-side values and editorial property presence to ordinary native `TransitionId`s. The registered `poema.audioCrossfade` command owns add, replacement and removal; the normal native transition renderer plays source handles around a clean join. There is no overlapping second clip graph. Poema's read-only view derives the equivalent explicit handle spans from the native transition. Original source/carrier windows stay native and exact.
+
+The shared clone-and-check path rejects a raw edit that would stale this ownership until structural cleanup has its own proof. Unproved overlapping transition windows, linked/implicit components and rich import remain refused. The extension covers both live graphs and archived versions. Readers v1–6 cannot silently discard it; upstream schema19 and craft-libs are unchanged. Empty default state preserves ordinary FilmCraft behavior. Existing v1–6 files without new state still load. Managed-file lease policy remains Unix-only.

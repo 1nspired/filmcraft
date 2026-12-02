@@ -120,7 +120,7 @@ fn programme_envelopes_survive_native_files_and_cannot_be_mislabeled_as_v5() {
     assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *s.project);
     let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], 19);
-    assert_eq!(wire["poema_extension"]["version"], 6);
+    assert_eq!(wire["poema_extension"]["version"], 7);
     wire["poema_extension"]["version"] = json!(5);
     assert!(filmcraft_format::decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 6"));
 }

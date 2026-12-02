@@ -12,8 +12,8 @@ const FADE: &str = "poema.programFade";
 pub(crate) fn cancelled_allocator_only(before: &filmcraft_project::Project, after: &filmcraft_project::Project, params: &Value) -> Result<bool> {
     let Some(ops) = params["operations"].as_array() else { return Ok(false) };
     if after.next_id < before.next_id
-        || !ops.iter().any(|op| matches!(op["command"].as_str(), Some(DIP | FADE)))
-        || ops.iter().any(|op| !matches!(op["command"].as_str(), Some(DIP | FADE | "poema.setCarrier" | "poema.setSequenceMetadata")))
+        || !ops.iter().any(|op| matches!(op["command"].as_str(), Some(DIP | FADE | "poema.audioCrossfade")))
+        || ops.iter().any(|op| !matches!(op["command"].as_str(), Some(DIP | FADE | "poema.audioCrossfade" | "poema.setCarrier" | "poema.setSequenceMetadata")))
     {
         return Ok(false);
     }

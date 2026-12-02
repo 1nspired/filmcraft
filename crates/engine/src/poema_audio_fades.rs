@@ -20,7 +20,7 @@ struct Request {
     fade_in_curve: Option<Curve>,
     fade_out_curve: Option<Curve>,
 }
-fn valid(effect: &EffectInstance) -> bool {
+pub(crate) fn valid(effect: &EffectInstance) -> bool {
     let Some(def) = find_effect(EFFECT) else { return false };
     let mut expected = def.instance();
     for key in ["in_seconds", "out_seconds"] {
