@@ -561,6 +561,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.replaceCaptions", "Replace derived native caption items", crate::poema_captions::replace, true),
         spec("poema.versionInfo", "Read native editorial versions", crate::poema_versions::info, false),
         spec("poema.declareVersionFloor", "Reserve imported native version ids", crate::poema_versions::floor, true),
+        spec("poema.captureImportedVersion", "Archive materialized native import", crate::poema_versions::capture_imported_version, true),
         spec("agent.approveHeld", "Approve native held proposal", crate::poema_versions::approve, true),
         spec("agent.discardHeld", "Discard native held proposal", crate::poema_versions::discard, true),
         spec("agent.commitPreview", "Commit checked Poema preview", crate::agent_preview::commit, true),

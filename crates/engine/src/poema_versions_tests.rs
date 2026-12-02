@@ -729,3 +729,172 @@ fn historical_introduced_identity_collision_is_inspected_and_refused_before_any_
         assert_eq!(s.revision, revision);
     }
 }
+
+// Original @1nspired materialized-import fixtures. All cut mutations use the
+// registered native command door; expected archives are independent pre-capture
+// Project values, never a decoded archive used as its own reference.
+fn materialized_version(s: &mut Session, version: u64) {
+    let id = s.state.active_sequence.unwrap();
+    let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = json!(version);
+    s.execute("poema.setSequenceMetadata", json!({"metadata":meta})).unwrap();
+}
+#[test]
+fn native_materialized_import_keeps_sparse_out_of_order_versions_and_the_current_cut() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.declareVersionFloor", json!({"sequence":id.0,"floor":19})).unwrap();
+    let mut expected = std::collections::BTreeMap::new();
+    for version in [1, 9, 3] {
+        if version != 1 {
+            let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+            s.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1})).unwrap();
+            materialized_version(&mut s, version);
+        }
+        let graph = s.project.clone();
+        let depth = s.history.undo.len();
+        let result = s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+        assert_eq!(result["version"], version);
+        assert!(Arc::ptr_eq(&graph, &s.project));
+        assert_eq!(s.history.undo.len(), depth);
+        expected.insert(version, graph);
+    }
+    let info = s.execute("poema.versionInfo", json!({"sequence":id.0})).unwrap();
+    assert_eq!(info["currentVersion"], 3);
+    assert_eq!(info["nextVersion"], 20);
+    assert_eq!(s.sequence_history.versions["p_versions|q_original"].keys().copied().collect::<Vec<_>>(), vec![1, 3, 9]);
+    for (version, graph) in expected {
+        let kept = &s.sequence_history.versions["p_versions|q_original"][&version];
+        assert_eq!(kept.snapshot, graph);
+        assert_eq!(kept.signature, poema_versions::signature(&graph, id).unwrap());
+    }
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    let decoded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(decoded.project, *s.project);
+    assert_eq!(decoded.history, *s.sequence_history);
+}
+#[test]
+fn native_materialized_import_refuses_replacement_hostile_params_and_private_staging_without_prefix() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+    for params in [json!({"sequence":id.0}), json!({"sequence":id.0,"project":{}}), json!({"sequence":-1}), json!({"sequence":u64::MAX})] {
+        let project = s.project.clone();
+        let history = s.sequence_history.clone();
+        let revision = s.revision;
+        let depth = s.history.undo.len();
+        assert!(s.execute("poema.captureImportedVersion", params).is_err());
+        assert!(Arc::ptr_eq(&project, &s.project));
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.revision, revision);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    materialized_version(&mut s, 2);
+    let history = s.sequence_history.clone();
+    s.agent_bridge.staging = true;
+    assert!(poema_versions::capture_imported_version(&mut s, &json!({"sequence":id.0})).unwrap_err().to_string().contains("outside previews"));
+    s.agent_bridge.staging = false;
+    assert_eq!(s.sequence_history, history);
+    hold(&mut s);
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    assert!(s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).is_err());
+    assert!(Arc::ptr_eq(&project, &s.project));
+    assert_eq!(s.sequence_history, history);
+}
+#[test]
+fn native_materialized_import_cannot_extend_a_managed_file_or_change_disk_on_refusal() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+    let dir = std::env::temp_dir().join(format!("fc-materialized-import-{}", crate::agent_bridge::fresh_owner()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("managed.fcproj");
+    let before = disk_state(&dir);
+    let saved = s.execute("file.saveAs", json!({"path":file}));
+    if cfg!(unix) {
+        saved.unwrap();
+        let disk = disk_state(&dir);
+        let project = s.project.clone();
+        let history = s.sequence_history.clone();
+        assert!(s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap_err().to_string().contains("before managed publication"));
+        assert_eq!(disk_state(&dir), disk);
+        assert!(Arc::ptr_eq(&project, &s.project));
+        assert_eq!(s.sequence_history, history);
+    } else {
+        assert_platform_refusal(saved.unwrap_err());
+        assert_eq!(disk_state(&dir), before);
+    }
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn native_materialized_import_capacity_failure_keeps_the_prior_archive_and_current_graph() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    Arc::make_mut(&mut s.project).notes = "x".repeat(1_500_000);
+    s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+    materialized_version(&mut s, 2);
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let revision = s.revision;
+    let depth = s.history.undo.len();
+    assert!(s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).is_err());
+    assert!(Arc::ptr_eq(&project, &s.project));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.revision, revision);
+    assert_eq!(s.history.undo.len(), depth);
+}
+#[test]
+fn native_imported_checkout_allows_a_follow_with_a_later_allocator_but_refuses_cut_or_source_divergence() {
+    for fault in ["none", "cut", "source", "carrier", "metadata"] {
+        let mut s = session();
+        let id = s.state.active_sequence.unwrap();
+        s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        let time = (s.active_sequence().unwrap().video_tracks[0].items[0].start + s.active_sequence().unwrap().settings.frame_rate.frame_duration()).0;
+        s.execute("timeline.razor", json!({"clip":clip,"time":time})).unwrap();
+        materialized_version(&mut s, 2);
+        s.execute("poema.captureImportedVersion", json!({"sequence":id.0})).unwrap();
+        let high_water = s.project.next_id;
+        select_native_version(&mut s, id, 1, false);
+        assert_eq!(s.project.next_id, high_water);
+        assert!(high_water > s.sequence_history.versions["p_versions|q_original"][&1].snapshot.next_id);
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        match fault {
+            "cut" => {
+                s.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1})).unwrap();
+            }
+            "source" => {
+                let item = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+                Arc::make_mut(&mut s.project).item_mut(item).unwrap().name.push_str(" changed");
+            }
+            "carrier" => {
+                s.execute("poema.setCarrier", json!({"clip":clip,"identity":{"id":"own-divergence","protection":null,"annotations":{},"handoffSpans":[]}}))
+                    .unwrap();
+            }
+            "metadata" => {
+                Arc::make_mut(&mut s.project).item_mut(id).unwrap().metadata.insert("own-evidence".into(), "changed".into());
+            }
+            _ => {}
+        }
+        let graph = s.project.clone();
+        let history = s.sequence_history.clone();
+        let read = s.execute("agent.document", json!({})).unwrap();
+        let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+        meta["root"]["version"] = json!(3);
+        let result = s.execute("agent.previewProject", json!({"token":read["token"],"scopes":[{"sequence":id.0,"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta,"sequence":id.0}}]}],"archiveScopes":[id.0]}));
+        assert!(Arc::ptr_eq(&graph, &s.project));
+        assert_eq!(s.sequence_history, history);
+        if fault == "none" {
+            let preview = result.unwrap();
+            let committed = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+            assert!(s.sequence_history.versions["p_versions|q_original"].contains_key(&3));
+            let basis = s.execute("agent.snapshot", json!({})).unwrap();
+            s.execute("agent.undo", json!({"token":basis["token"],"commit":committed["commit"]})).unwrap();
+            assert_eq!(s.project, graph);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("unversioned native changes diverged"));
+        }
+    }
+}

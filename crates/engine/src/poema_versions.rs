@@ -38,12 +38,14 @@ fn required(project: &Project, sequence: ItemId) -> Result<Address> {
     address(project, sequence)?.ok_or_else(|| bad(CMD, "sequence has no native editorial version"))
 }
 pub(crate) fn signature(project: &Project, id: ItemId) -> Result<String> {
+    signature_with_allocator(project, id, project.next_id)
+}
+fn signature_with_allocator(project: &Project, id: ItemId, next_id: u64) -> Result<String> {
     let mut item = project.item(id).ok_or_else(|| bad(CMD, "sequence missing"))?.clone();
     item.metadata.remove(HELD);
     // Include media interpretation/settings, but not unrelated sequence edits or UI.
     let media: Vec<_> = project.items.values().filter(|i| !matches!(i.kind, ItemKind::Sequence(_))).collect();
-    let bytes =
-        crate::native_document::bounded_json(&(item, media, &project.settings, &project.luts, &project.source_graphics, &project.narrations, project.next_id))?;
+    let bytes = crate::native_document::bounded_json(&(item, media, &project.settings, &project.luts, &project.source_graphics, &project.narrations, next_id))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn retain(history: &mut SequenceHistory, snapshot: Arc<Project>, a: &Address) -> Result<()> {
@@ -142,10 +144,16 @@ pub(crate) fn captured_project(s: &Session, creations: &Arc<Project>, next: &Arc
         if after.version != s.sequence_history.next_version(&key, before.version).map_err(|e| bad(CMD, e))? {
             return Err(bad(CMD, "follow publication must allocate the exact next native editorial version"));
         }
-        if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version))
-            && prior.signature != signature(basis, *id)?
-        {
-            return Err(bad(CMD, "unversioned native changes diverged from the immutable prior version; no follow published"));
+        if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version)) {
+            if prior.signature != signature(&prior.snapshot, prior.native_sequence)? {
+                return Err(bad(CMD, "native version signature mismatch"));
+            }
+            // Checkout retains the live allocator's high-water mark. Compare
+            // with the archive's counter, retaining every other original
+            // signature input: full item/metadata, media and settings.
+            if basis.next_id < prior.snapshot.next_id || prior.signature != signature_with_allocator(basis, *id, prior.snapshot.next_id)? {
+                return Err(bad(CMD, "unversioned native changes diverged from the immutable prior version; no follow published"));
+            }
         }
     }
     let mut history = (*captured(s, next)?).clone();
@@ -199,6 +207,35 @@ pub(crate) fn floor(s: &mut Session, p: &Value) -> Result<Value> {
     s.sequence_history = Arc::new(history);
     s.bump();
     Ok(json!({"changed":true}))
+}
+/// Capture a graph already constructed by native import commands. The host
+/// supplies only its sequence address, never a replacement project or cut.
+/// This construction surface is unavailable once a managed file owns writes.
+pub(crate) fn capture_imported_version(s: &mut Session, p: &Value) -> Result<Value> {
+    const IMPORT: &str = "poema.captureImportedVersion";
+    crate::project_owner::writable(s)?;
+    if s.project_lease.is_some() || s.agent_bridge.staging {
+        return Err(bad(IMPORT, "imported versions only before managed publication, outside previews"));
+    }
+    let r: Read = serde_json::from_value(p.clone()).map_err(|e| bad(IMPORT, e.to_string()))?;
+    let a = required(&s.project, ItemId(r.sequence))?;
+    let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(IMPORT, e))?;
+    let item = s.project.item(a.sequence).ok_or_else(|| bad(IMPORT, "sequence missing"))?;
+    if item.metadata.contains_key(HELD)
+        || s.sequence_history.versions.get(&key).is_some_and(|versions| versions.contains_key(&a.version))
+        || s.sequence_history.follow_records.contains_key(&key)
+        || s.sequence_history.assembly_audits.contains_key(&key)
+        || s.sequence_history.fit_pick_records.contains_key(&key)
+    {
+        return Err(bad(IMPORT, "import cannot replace an archived version, pending proposal or editorial audit"));
+    }
+    s.project.sequence(a.sequence).ok_or_else(|| bad(IMPORT, "sequence missing"))?.check().map_err(|e| bad(IMPORT, e))?;
+    let mut history = (*s.sequence_history).clone();
+    retain(&mut history, s.project.clone(), &a)?;
+    preflight(&s.project, &history)?;
+    s.sequence_history = Arc::new(history);
+    s.bump();
+    Ok(json!({"protocol":1,"sequence":r.sequence.to_string(),"version":a.version,"revision":s.revision}))
 }
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
