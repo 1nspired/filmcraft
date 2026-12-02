@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -163,6 +163,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         if raw.get("version").and_then(Value::as_u64) == Some(1) && has_carrier_mapping(&raw, 0)? {
             return Err(error("Poema extension v1 cannot carry source-replacement offsets; version 2 is required"));
         }
+        if raw.get("version").and_then(Value::as_u64).is_some_and(|v| v < 3) && raw.get("history").is_some_and(|h| h.get("follow_records").is_some()) {
+            return Err(error("native ruling audit requires Poema extension version 3"));
+        }
         let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
         if !(1..=VERSION).contains(&extension.version) {
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
@@ -172,6 +175,9 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         history = extension.history;
     } else if old {
         if let Some(raw) = envelope.as_object_mut().and_then(|o| o.remove("history")) {
+            if raw.get("follow_records").is_some() {
+                return Err(error("legacy schema numbers cannot carry the native ruling audit; Poema extension version 3 is required"));
+            }
             history = serde_json::from_value(raw).map_err(|e| error(format!("corrupt legacy Poema history: {e}")))?;
         }
     } else {

@@ -26,6 +26,10 @@ pub struct SequenceHistory {
     /// Imported historical ids are reserved even before their graphs are transferred.
     pub floors: BTreeMap<String, u64>,
     pub versions: BTreeMap<String, BTreeMap<u64, Arc<SequenceVersion>>>,
+    /// Ruling audit survives cut Undo, like legacy project-level follows. The
+    /// native engine appends records; no client may replace the current cut.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follow_records: BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -40,10 +44,10 @@ impl SequenceHistory {
         Ok(format!("{project_id}|{sequence_id}"))
     }
     fn namespaces(&self) -> usize {
-        self.floors.keys().chain(self.versions.keys()).collect::<std::collections::BTreeSet<_>>().len()
+        self.floors.keys().chain(self.versions.keys()).chain(self.follow_records.keys()).collect::<std::collections::BTreeSet<_>>().len()
     }
     pub fn is_empty(&self) -> bool {
-        self.floors.is_empty() && self.versions.is_empty()
+        self.floors.is_empty() && self.versions.is_empty() && self.follow_records.is_empty()
     }
     pub fn high_water(&self, key: &str, current: u64) -> u64 {
         current.max(self.floors.get(key).copied().unwrap_or(0)).max(self.versions.get(key).and_then(|v| v.last_key_value()).map(|(v, _)| *v).unwrap_or(0))
@@ -54,7 +58,12 @@ impl SequenceHistory {
     pub fn declare_floor(&mut self, key: String, floor: u64) -> Result<(), String> {
         let (project, sequence) = key.split_once('|').ok_or("invalid native history key")?;
         Self::key(project, sequence)?;
-        if floor > MAX_EDITORIAL_VERSION || (!self.floors.contains_key(&key) && !self.versions.contains_key(&key) && self.namespaces() >= MAX_HISTORY_KEYS) {
+        if floor > MAX_EDITORIAL_VERSION
+            || (!self.floors.contains_key(&key)
+                && !self.versions.contains_key(&key)
+                && !self.follow_records.contains_key(&key)
+                && self.namespaces() >= MAX_HISTORY_KEYS)
+        {
             return Err("native version floor capacity exceeded".into());
         }
         let before = self.floors.get(&key).copied().unwrap_or(0);
@@ -66,7 +75,11 @@ impl SequenceHistory {
         if version.version > MAX_EDITORIAL_VERSION || version.snapshot.sequence(version.native_sequence).is_none() {
             return Err("invalid native version snapshot".into());
         }
-        if !self.versions.contains_key(&key) && !self.floors.contains_key(&key) && self.namespaces() >= MAX_HISTORY_KEYS {
+        if !self.versions.contains_key(&key)
+            && !self.floors.contains_key(&key)
+            && !self.follow_records.contains_key(&key)
+            && self.namespaces() >= MAX_HISTORY_KEYS
+        {
             return Err("native version namespace capacity exceeded".into());
         }
         if self.versions.values().map(|v| v.len()).sum::<usize>() >= MAX_SEQUENCE_VERSIONS {
@@ -82,10 +95,28 @@ impl SequenceHistory {
         versions.insert(version.version, Arc::new(version));
         Ok(())
     }
+    /// Bound opaque legacy ruling fields without interpreting or rewriting
+    /// perception's words. Keys/actions/versions are the audit's native index.
+    pub fn validate_follow_entries(entries: &[serde_json::Value]) -> Result<(), String> {
+        if entries.len() > 300 || serde_json::to_vec(entries).map_err(|e| e.to_string())?.len() > 32768 {
+            return Err("native follow record exceeds its bounded capacity".into());
+        }
+        for entry in entries {
+            if entry.as_object().is_none_or(|o| o.len() > 24)
+                || entry.get("key").and_then(serde_json::Value::as_str).is_none_or(|k| k.is_empty() || k.len() > 2048)
+                || !matches!(entry.get("action").and_then(serde_json::Value::as_str), Some("flagged" | "removed"))
+                || entry.get("version").and_then(serde_json::Value::as_u64).is_none_or(|v| v > MAX_EDITORIAL_VERSION)
+            {
+                return Err("invalid native follow record identity/action/version".into());
+            }
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.namespaces() > MAX_HISTORY_KEYS
             || self.floors.len() > MAX_HISTORY_KEYS
             || self.versions.len() > MAX_HISTORY_KEYS
+            || self.follow_records.len() > MAX_HISTORY_KEYS
             || self.versions.values().map(|v| v.len()).sum::<usize>() > MAX_SEQUENCE_VERSIONS
         {
             return Err("native history namespace bound exceeded".into());
@@ -95,6 +126,13 @@ impl SequenceHistory {
             if Self::key(project, sequence)? != *key || *floor > MAX_EDITORIAL_VERSION {
                 return Err("invalid native history floor".into());
             }
+        }
+        for (key, entries) in &self.follow_records {
+            let (project, sequence) = key.split_once('|').ok_or("invalid native follow namespace")?;
+            if Self::key(project, sequence)? != *key {
+                return Err("invalid native follow namespace".into());
+            }
+            Self::validate_follow_entries(entries)?;
         }
         for (key, versions) in &self.versions {
             if versions.len() > MAX_SEQUENCE_VERSIONS {
@@ -147,5 +185,47 @@ impl SequenceHistory {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    fn entry() -> serde_json::Value {
+        serde_json::json!({"key":"c_own|sort:moved:ceremony","clip_id":"c_own","asset":"a_own","kind":"sort","what":"moved","from":"prep","to":"ceremony","action":"removed","version":2,"ts":"synthetic timestamp"})
+    }
+    #[test]
+    fn follow_records_are_essential_and_keep_exact_ruling_fields() {
+        let mut history = SequenceHistory::default();
+        let original = serde_json::to_value(&history).unwrap();
+        assert!(!original.as_object().unwrap().contains_key("follow_records"));
+        let loaded: SequenceHistory = serde_json::from_value(original).unwrap();
+        assert_eq!(loaded, history);
+        let row = entry();
+        history.follow_records.insert(SequenceHistory::key("p_own", "q_own").unwrap(), vec![row.clone()]);
+        assert!(!history.is_empty());
+        history.validate().unwrap();
+        let restored: SequenceHistory = serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap();
+        assert_eq!(restored, history);
+        assert_eq!(restored.follow_records["p_own|q_own"][0], row);
+    }
+    #[test]
+    fn follow_records_share_namespace_capacity_and_reject_invalid_or_excessive_entries() {
+        let mut history = SequenceHistory::default();
+        for n in 0..MAX_HISTORY_KEYS - 1 {
+            history.declare_floor(SequenceHistory::key("p_own", &format!("q_{n}")).unwrap(), 1).unwrap();
+        }
+        history.follow_records.insert(SequenceHistory::key("p_own", "q_audit").unwrap(), vec![entry()]);
+        history.validate().unwrap();
+        assert!(history.declare_floor(SequenceHistory::key("p_own", "q_overflow").unwrap(), 1).is_err());
+        for (key, value) in [("key", serde_json::json!("")), ("action", serde_json::json!("replace")), ("version", serde_json::json!(-1))] {
+            let mut bad = entry();
+            bad[key] = value;
+            assert!(SequenceHistory::validate_follow_entries(&[bad]).is_err());
+        }
+        assert!(SequenceHistory::validate_follow_entries(&vec![entry(); 301]).is_err());
+        let mut huge = entry();
+        huge["change"] = serde_json::json!("x".repeat(32768));
+        assert!(SequenceHistory::validate_follow_entries(&[huge]).is_err());
     }
 }

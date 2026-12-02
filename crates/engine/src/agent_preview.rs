@@ -1,7 +1,7 @@
 //! Native previews are bounded, short-lived, session-owned prepared projects.
 //! A client may approve a prepared result, never replace it with client JSON.
 use crate::{EditorState, Result, Session, agent_bridge, commands::bad, native_document};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, Project, SequenceHistory};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -23,6 +23,8 @@ struct Prepared {
     results: Vec<Value>,
     label: String,
     changed: bool,
+    history: Option<Arc<SequenceHistory>>,
+    history_basis: Weak<SequenceHistory>,
 }
 #[derive(Default)]
 pub(crate) struct PreviewState {
@@ -44,10 +46,11 @@ fn current(p: &Prepared, s: &Session) -> bool {
     p.created.elapsed() < LIFETIME
         && p.revision == s.revision
         && p.sequence == s.state.active_sequence
+        && (p.history.is_none() || p.history_basis.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &s.sequence_history)))
         && p.basis.upgrade().is_some_and(|project| Arc::ptr_eq(&project, &s.project))
 }
 pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
-    preview_inner(s, p, None)
+    preview_inner(s, p, None, false)
 }
 pub(crate) fn preview_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.previewSequence")?;
@@ -56,9 +59,12 @@ pub(crate) fn preview_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let sequence =
         p.get("sequence").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad("agent.previewSequence", "need an exact unsigned native sequence id"))?;
-    preview_inner(s, p, Some(sequence))
+    preview_inner(s, p, Some(sequence), false)
 }
-fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>) -> Result<Value> {
+pub(crate) fn preview_project(s: &mut Session, p: &Value) -> Result<Value> {
+    preview_inner(s, p, None, true)
+}
+fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scope: bool) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.preview")?;
     let project = s.project.clone();
     let revision = s.revision;
@@ -73,12 +79,18 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>) -> Result<Va
         return Err(bad("agent.preview", "eight previews pending; discard one or wait for expiry"));
     }
     let editor = editor_basis(s)?;
-    let (mut staged, results, label) = match scope {
-        Some(sequence) => agent_bridge::stage_sequence(s, p, sequence)?,
-        None => agent_bridge::stage(s, p)?,
+    let (mut staged, results, label) = if project_scope {
+        crate::agent_follow::stage(s, p)?
+    } else {
+        match scope {
+            Some(sequence) => agent_bridge::stage_sequence(s, p, sequence)?,
+            None => agent_bridge::stage(s, p)?,
+        }
     };
-    let changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?
+    let cut_changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?
         && !crate::poema_audio_fades::same_project_up_to_envelope_layout(&project, &staged.project)?;
+    let history = project_scope.then(|| staged.sequence_history.clone());
+    let changed = cut_changed || history.as_ref().is_some_and(|h| **h != *s.sequence_history);
     let document = native_document::read(&mut staged, &Value::Null)?;
     let store = &mut s.agent_bridge.previews;
     store.serial = store.serial.checked_add(1).ok_or_else(|| bad("agent.preview", "preview counter exhausted"))?;
@@ -100,6 +112,8 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>) -> Result<Va
             results,
             label,
             changed,
+            history,
+            history_basis: Arc::downgrade(&s.sequence_history),
         },
     );
     Ok(reply)
@@ -119,7 +133,24 @@ pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     if !prepared.changed {
         return Ok(json!({"changed":false,"revision":s.revision,"results":prepared.results}));
     }
-    let mut result = agent_bridge::commit_prepared(s, p, &prepared.label, prepared.project, prepared.state, prepared.results)?;
+    let mut result = if let Some(history) = prepared.history {
+        // Every fallible check has run in the private stage. Audit-only changes
+        // preserve any existing cut Undo owner, and never add a fake cut edit.
+        let cut_changed = native_document::bounded_json(&prepared.project)? != native_document::bounded_json(&s.project)?;
+        let result = if cut_changed {
+            agent_bridge::commit_archived(s, p, &prepared.label, prepared.project, prepared.state, prepared.results)?
+        } else {
+            let before = s.project.clone();
+            let revision = s.revision;
+            s.bump();
+            agent_bridge::retain_owned_after_monitor(s, &before, revision);
+            json!({"revision":s.revision,"results":prepared.results})
+        };
+        s.sequence_history = history;
+        result
+    } else {
+        agent_bridge::commit_prepared(s, p, &prepared.label, prepared.project, prepared.state, prepared.results)?
+    };
     result["changed"] = json!(true);
     Ok(result)
 }

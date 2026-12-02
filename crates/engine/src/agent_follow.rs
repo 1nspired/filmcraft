@@ -1,0 +1,343 @@
+//! Atomic multi-sequence follow publications. The audit is essential state,
+//! deliberately outside cut Undo, just like Poema's project-level follows.
+use crate::{Result, Session, agent_bridge, commands::bad, poema_versions};
+use filmcraft_project::{ItemId, SequenceHistory};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc};
+const CMD: &str = "agent.previewProject";
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    sequence: u64,
+    operations: Vec<Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Append {
+    sequence: u64,
+    entries: Vec<Value>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    token: String,
+    #[serde(default)]
+    label: Option<String>,
+    scopes: Vec<Scope>,
+    #[serde(default)]
+    follow_appends: Vec<Append>,
+}
+pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
+    let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let label = r.label.unwrap_or_else(|| "Poema follows a ruling".into());
+    if r.token.is_empty()
+        || label.is_empty()
+        || label.len() > 256
+        || r.scopes.len() > 64
+        || r.follow_appends.len() > 64
+        || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
+        || r.scopes.is_empty() && r.follow_appends.is_empty()
+    {
+        return Err(bad(CMD, "need bounded scopes or follow appends and an explicit read ticket"));
+    }
+    let mut staged = Session::new(s.services.clone());
+    staged.agent_bridge.staging = true;
+    staged.project = s.project.clone();
+    staged.sequence_history = s.sequence_history.clone();
+    staged.state = s.state.clone();
+    staged.media = s.media.clone();
+    staged.prefs = s.prefs.clone();
+    let mut seen = BTreeSet::new();
+    let mut results = Vec::new();
+    for scope in r.scopes {
+        if !seen.insert(scope.sequence) || scope.operations.is_empty() {
+            return Err(bad(CMD, "scopes must be unique existing sequences with nonempty audited operations"));
+        }
+        let (next, rows, _) = agent_bridge::stage_sequence(&staged, &json!({"label":label,"operations":scope.operations}), ItemId(scope.sequence))?;
+        staged = next;
+        results.extend(rows);
+    }
+    let addressed: Vec<_> = r.follow_appends.iter().map(|append| ItemId(append.sequence)).collect();
+    let mut history = (*poema_versions::captured_follows(s, &staged.project, &addressed)?).clone();
+    seen.clear();
+    for append in r.follow_appends {
+        if !seen.insert(append.sequence) || append.entries.is_empty() {
+            return Err(bad(CMD, "follow namespaces must be unique with nonempty entries"));
+        }
+        let id = ItemId(append.sequence);
+        let address = poema_versions::address(&staged.project, id)?.ok_or_else(|| bad(CMD, "follow needs native editorial identity/version"))?;
+        let key = SequenceHistory::key(&address.project, &address.alias).map_err(|e| bad(CMD, e))?;
+        SequenceHistory::validate_follow_entries(&append.entries).map_err(|e| bad(CMD, e))?;
+        if append.entries.iter().any(|entry| entry["version"].as_u64() != Some(address.version)) {
+            return Err(bad(CMD, "new follow entries must name the staged editorial version"));
+        }
+        let mut prior = if let Some(prior) = history.follow_records.get(&key) {
+            prior.clone()
+        } else {
+            let item = s.project.item(id).ok_or_else(|| bad(CMD, "follow sequence is not an existing cut"))?;
+            match item.metadata.get(crate::poema_sequences::RECORD_KEY) {
+                None => Vec::new(),
+                Some(text) => {
+                    let record: Value = serde_json::from_str(text).map_err(|e| bad(CMD, e.to_string()))?;
+                    match record["props"].get("follows") {
+                        None => Vec::new(),
+                        Some(entries) => serde_json::from_value(entries.clone()).map_err(|e| bad(CMD, e.to_string()))?,
+                    }
+                }
+            }
+        };
+        SequenceHistory::validate_follow_entries(&prior).map_err(|e| bad(CMD, e))?;
+        let mut keys: BTreeSet<String> = prior.iter().filter_map(|e| e["key"].as_str().map(str::to_owned)).collect();
+        for entry in append.entries {
+            if !keys.insert(entry["key"].as_str().unwrap_or_default().to_owned()) {
+                return Err(bad(CMD, "follow already recorded; read the current native audit"));
+            }
+            prior.push(entry);
+        }
+        if prior.len() > 300 {
+            prior.drain(..prior.len() - 300);
+        }
+        history.follow_records.insert(key, prior);
+    }
+    poema_versions::preflight(&staged.project, &history)?;
+    staged.sequence_history = Arc::new(history);
+    Ok((staged, results, label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ClipId, ItemKind};
+    fn fixture() -> (Session, ItemId, ItemId, ClipId, ClipId) {
+        let mut s = Session::default();
+        let (p, a) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(a);
+        let q = s.project.sequence(a).unwrap();
+        let mut clip = q.video_tracks[0].items[0].clone();
+        let c = clip.id;
+        let settings = q.settings.clone();
+        let p = Arc::make_mut(&mut s.project);
+        let b = p.new_sequence("Second independent cut", settings, 1, 1, None);
+        clip.id = ClipId(p.alloc_id());
+        let d = clip.id;
+        Arc::make_mut(match &mut p.items.get_mut(&b).unwrap().kind {
+            ItemKind::Sequence(q) => q,
+            _ => panic!("fixture"),
+        })
+        .video_tracks[0]
+            .items
+            .push(clip);
+        for (id, alias) in [(a, "q_a"), (b, "q_b")] {
+            p.items
+                .get_mut(&id)
+                .unwrap()
+                .metadata
+                .insert(crate::poema_metadata::KEY.into(), json!({"schema":1,"project_id":"p_fixture","sequence_id":alias,"root":{"version":1}}).to_string());
+        }
+        s.state.selection = vec![c];
+        s.state.open_sequences = vec![a, b];
+        (s, a, b, c, d)
+    }
+    fn trim(c: ClipId) -> Value {
+        json!({"command":"timeline.trim","params":{"clip":c.0,"edge":"out","deltaFrames":-1}})
+    }
+    fn entry(key: &str) -> Value {
+        json!({"key":key,"action":"flagged","version":1,"change":"same legacy ruling"})
+    }
+    fn request(s: &mut Session, scopes: Value, appends: Value) -> Value {
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        json!({"token":basis["token"],"scopes":scopes,"followAppends":appends})
+    }
+    #[test]
+    fn multiple_cuts_commit_once_and_audit_survives_owned_undo_redo_and_file_roundtrip() {
+        let (mut s, a, b, c, d) = fixture();
+        let before = s.project.clone();
+        let state = crate::native_document::bounded_json(&s.state).unwrap();
+        let depth = s.history.undo.len();
+        let rev = s.revision;
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let p = request(
+            &mut s,
+            json!([{"sequence":a.0,"operations":[trim(c)]},{"sequence":b.0,"operations":[trim(d)]}]),
+            json!([{"sequence":a.0,"entries":[entry("c|sort:moved")]},{"sequence":b.0,"entries":[entry("d|moment:rejected")]}]),
+        );
+        let preview = s.execute(CMD, p.clone()).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert!(s.sequence_history.follow_records.is_empty());
+        assert_eq!(s.revision, rev);
+        assert_eq!(s.history.undo.len(), depth);
+        assert!(events.try_recv().is_err());
+        let result = s.execute("agent.commitPreview", json!({"token":p["token"],"preview":preview["preview"]})).unwrap();
+        let after = s.project.clone();
+        for (q, clip) in [(a, c), (b, d)] {
+            let original = before.sequence(q).unwrap();
+            let actual = s.project.sequence(q).unwrap();
+            assert_eq!(actual.video_tracks[0].items[0].id, clip);
+            assert_eq!(actual.video_tracks[0].items[0].duration, original.video_tracks[0].items[0].duration - original.settings.frame_rate.frame_duration());
+        }
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), state);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+        let history = s.sequence_history.clone();
+        assert_eq!(history.follow_records.len(), 2);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":result["commit"]})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(*s.sequence_history, *history);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.redo", json!({"token":read["token"],"commit":result["commit"]})).unwrap();
+        assert!(Arc::ptr_eq(&after, &s.project));
+        assert_eq!(*s.sequence_history, *history);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.redo");
+        assert!(events.try_recv().is_err());
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let decoded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(decoded.project, *s.project);
+        assert_eq!(decoded.history, *history);
+    }
+    #[test]
+    fn invalid_suffix_duplicate_cross_scope_history_race_and_metadata_overflow_are_atomic() {
+        let (mut s, a, b, c, d) = fixture();
+        let before = s.project.clone();
+        let history = s.sequence_history.clone();
+        let rev = s.revision;
+        let depth = s.history.undo.len();
+        for scopes in [
+            json!([{"sequence":a.0,"operations":[trim(c)]},{"sequence":b.0,"operations":[trim(c)]}]),
+            json!([{"sequence":a.0,"operations":[trim(c)]},{"sequence":a.0,"operations":[trim(c)]}]),
+            json!([{"sequence":b.0,"operations":[trim(d),{"command":"file.saveAs","params":{"path":"forbidden"}}]}]),
+        ] {
+            let p = request(&mut s, scopes, json!([]));
+            assert!(s.execute(CMD, p).is_err());
+        }
+        for entries in [
+            json!([{"key":"x","action":"replace","version":1}]),
+            json!([entry("x"), entry("x")]),
+            json!([{"key":"x","action":"removed","version":2}]),
+            json!([{"key":"x","action":"flagged","version":1,"change":"x".repeat(32768)}]),
+        ] {
+            let p = request(&mut s, json!([{"sequence":a.0,"operations":[trim(c)]}]), json!([{"sequence":b.0,"entries":entries}]));
+            assert!(s.execute(CMD, p).is_err());
+        }
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert!(Arc::ptr_eq(&history, &s.sequence_history));
+        assert_eq!(s.revision, rev);
+        assert_eq!(s.history.undo.len(), depth);
+        let p = request(&mut s, json!([]), json!([{"sequence":a.0,"entries":[entry("x")]}]));
+        let preview = s.execute(CMD, p.clone()).unwrap();
+        s.sequence_history = Arc::new((*history).clone());
+        assert!(s.execute("agent.commitPreview", json!({"token":p["token"],"preview":preview["preview"]})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    #[test]
+    fn audit_only_has_no_cut_undo_and_rejects_repeated_ruling_after_undo() {
+        let (mut s, a, _, c, _) = fixture();
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let done = s.execute("agent.apply", json!({"token":read["token"],"operations":[trim(c)]})).unwrap();
+        let depth = s.history.undo.len();
+        let cut = s.project.clone();
+        let p = request(&mut s, json!([]), json!([{"sequence":a.0,"entries":[entry("once")]}]));
+        let preview = s.execute(CMD, p.clone()).unwrap();
+        let result = s.execute("agent.commitPreview", json!({"token":p["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(result["changed"], true);
+        assert!(result.get("commit").is_none());
+        assert!(Arc::ptr_eq(&cut, &s.project));
+        assert_eq!(s.history.undo.len(), depth);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":done["commit"]})).unwrap();
+        assert_eq!(s.sequence_history.follow_records["p_fixture|q_a"], [entry("once")]);
+        let p = request(&mut s, json!([]), json!([{"sequence":a.0,"entries":[entry("once")]}]));
+        assert!(s.execute(CMD, p).is_err());
+    }
+}
+
+#[cfg(test)]
+mod imported_audit_tests {
+    use super::*;
+    #[test]
+    fn first_append_seeds_imported_native_audit_once_and_retains_last_three_hundred() {
+        let mut s = Session::default();
+        let (p, q) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        let old: Vec<_> = (0..300).map(|n| json!({"key":format!("old-{n}"),"action":"flagged","version":1,"ts":"original saved timestamp"})).collect();
+        let p = Arc::make_mut(&mut s.project);
+        let item = p.items.get_mut(&q).unwrap();
+        item.metadata
+            .insert(crate::poema_metadata::KEY.into(), json!({"schema":1,"project_id":"p_seed","sequence_id":"q_seed","root":{"version":1}}).to_string());
+        item.metadata.insert(
+            crate::poema_sequences::RECORD_KEY.into(),
+            json!({"schema":1,"project_id":"p_seed","sequence_id":"q_seed","props":{"follows":old}}).to_string(),
+        );
+        let row = json!({"key":"new","action":"flagged","version":1,"change":"exact new ruling"});
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview = s.execute(CMD, json!({"token":read["token"],"scopes":[],"followAppends":[{"sequence":q.0,"entries":[row]}]})).unwrap();
+        s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        let actual = &s.sequence_history.follow_records["p_seed|q_seed"];
+        assert_eq!(actual.len(), 300);
+        assert_eq!(&actual[..299], &old[1..]);
+        assert_eq!(actual[299], row);
+        assert!(s.history.undo.is_empty());
+        // Even if a stale presentation record exists, subsequent appends use the
+        // essential native audit and cannot resurrect the dropped original entry.
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let row2 = json!({"key":"new-2","action":"removed","version":1});
+        let preview = s.execute(CMD, json!({"token":read["token"],"scopes":[],"followAppends":[{"sequence":q.0,"entries":[row2]}]})).unwrap();
+        s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        let actual = &s.sequence_history.follow_records["p_seed|q_seed"];
+        assert_eq!(&actual[..298], &old[2..]);
+        assert_eq!(actual[298], row);
+        assert_eq!(actual[299], row2);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    #[test]
+    fn follow_keeps_both_native_graphs_and_reserves_undone_version_numbers() {
+        let mut s = Session::default();
+        let (p, q) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        let seq = s.project.sequence(q).unwrap();
+        let clip = seq.video_tracks[0].items[0].id;
+        let settings = seq.settings.clone();
+        let meta = json!({"schema":1,"project_id":"p_versions","sequence_id":"q_versions","root":{"version":1},"fields":["version"],"settings":{"width":settings.width,"height":settings.height,"fps":settings.frame_rate.as_f64()},"tracks":{},"assets":{},"links":{}});
+        Arc::make_mut(&mut s.project).items.get_mut(&q).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), meta.to_string());
+        let before = s.project.clone();
+        for (field, value) in [("project_id", "p_foreign"), ("sequence_id", "q_foreign")] {
+            let mut foreign = meta.clone();
+            foreign[field] = json!(value);
+            let read = s.execute("agent.snapshot", json!({})).unwrap();
+            let refused=s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"poema.setSequenceMetadata","params":{"metadata":foreign}}]}],"followAppends":[{"sequence":q.0,"entries":[{"key":"foreign","action":"flagged","version":1}]}]})).unwrap_err();
+            assert!(refused.to_string().contains("retain their native editorial identity"));
+            assert!(Arc::ptr_eq(&before, &s.project));
+            assert!(s.sequence_history.is_empty());
+            assert!(s.history.undo.is_empty());
+        }
+        let mut next = meta;
+        next["root"]["version"] = json!(2);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview=s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":next}}]}],"followAppends":[{"sequence":q.0,"entries":[{"key":"remove-one","action":"removed","version":2}]}]})).unwrap();
+        let done = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        let after = s.project.clone();
+        let versions = &s.sequence_history.versions["p_versions|q_versions"];
+        assert_eq!(*versions[&1].snapshot, *before);
+        assert_eq!(*versions[&2].snapshot, *after);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":done["commit"]})).unwrap();
+        let info = s.execute("poema.versionInfo", json!({"sequence":q.0})).unwrap();
+        assert_eq!(info["currentVersion"], 1);
+        assert_eq!(info["nextVersion"], 3);
+        assert_eq!(s.sequence_history.follow_records["p_versions|q_versions"][0]["version"], 2);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let loaded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(loaded.project, *before);
+        assert_eq!(loaded.history, *s.sequence_history);
+    }
+}
