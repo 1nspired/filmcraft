@@ -297,7 +297,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Keep the editor's link-OFF collision refusal addressable without ever
     // returning an invalid cloned document or committing a successful prefix.
-    if r.unlinked && head.abs() > EPS {
+    if is_spine && r.unlinked && head.abs() > EPS {
         if let Some(group) = associated.as_ref() {
             for member in &group.members {
                 let parked = id(member)?;
