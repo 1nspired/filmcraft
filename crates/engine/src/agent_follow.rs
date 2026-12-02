@@ -50,6 +50,9 @@ struct Request {
     /// follow-audit entry. Each address must also have a real edit scope.
     #[serde(default)]
     archive_scopes: Vec<u64>,
+    /// A parsed document's first public cut is populated v0, not an empty v0.
+    #[serde(default)]
+    import_seeds: Vec<u64>,
     /// Creation runs on the same private clone BEFORE the explicit scopes.
     /// Empty preflight previews may omit aliases, but no live prefix is sent.
     #[serde(default)]
@@ -72,6 +75,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.scopes.len() > 64
         || r.follow_appends.len() > 64
         || r.archive_scopes.len() > 64
+        || r.import_seeds.len() > 1
         || r.creations.len() > 1
         || r.assembly_audits.len() > 1
         || r.fit_pick_appends.len() > 1
@@ -94,6 +98,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.media = s.media.clone();
     staged.prefs = s.prefs.clone();
     let mut results = Vec::new();
+    let mut created_sequences = BTreeSet::new();
     let mut paths = BTreeSet::new();
     for path in r.media_imports {
         if path.is_empty()
@@ -112,6 +117,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     for creation in r.creations {
         let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":creation.activate}))?;
         let id = made["sequence"].as_u64().ok_or_else(|| bad(CMD, "native creation returned no sequence"))?;
+        created_sequences.insert(id);
         if creation.metadata.is_some() != creation.record.is_some() {
             return Err(bad(CMD, "created sequence aliases and record must be initialized together"));
         }
@@ -160,6 +166,20 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     let addressed: Vec<_> =
         r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
     let mut history = (*poema_versions::captured_follows(&archive_basis, &staged.project, &addressed)?).clone();
+    for id in r.import_seeds {
+        if !created_sequences.contains(&id) || !seen.contains(&id) || addressed.contains(&ItemId(id)) {
+            return Err(bad(CMD, "import seeds must identify their own new, edited creation, outside follow/archive scopes"));
+        }
+        // captured() may already retain a new namespace when other versions
+        // exist. Remove only that exact newly-generated first entry, then let
+        // the seed validator check the original namespace and final graph.
+        let a = poema_versions::address(&staged.project, ItemId(id))?.ok_or_else(|| bad(CMD, "import seed identity missing"))?;
+        let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
+        if !s.sequence_history.versions.contains_key(&key) {
+            history.versions.remove(&key);
+        }
+        poema_versions::capture_import_seed(s, &staged.project, &mut history, ItemId(id))?;
+    }
     seen.clear();
     for append in r.follow_appends {
         if !seen.insert(append.sequence) || append.entries.is_empty() {

@@ -176,6 +176,7 @@ fn allowed(id: &str) -> bool {
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
+            | "poema.recordInterchangeImport"
             | "poema.deleteSequence"
             | "poema.setImportedSourceRange"
             | "poema.configureClip"
@@ -569,6 +570,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"props":boundedEditorialObject,"name":str?,"documentTitle":str?}; documentTitle is required exactly when the saved document declares a name"#,
             ..spec("poema.setSequenceRecord", "Set Poema sequence catalog metadata", crate::poema_sequences::record, true)
         },
+        spec("poema.recordInterchangeImport", "Record native interchange provenance", crate::poema_interchange::record, true),
         CommandSpec {
             params: r#"{"name":str,"frame":{"width":u32,"height":u32,"rate":{"num":i64,"den":i64}}?,"from":sequenceId?,"activate":bool?}; exactly one of frame/from; current snapshot only"#,
             ..spec("poema.createSequence", "Create or copy Poema sequence", crate::poema_sequences::create, true)
