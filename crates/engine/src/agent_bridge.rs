@@ -190,6 +190,7 @@ fn allowed(id: &str) -> bool {
             | "poema.isolateScratch"
             | "poema.exciseRange"
             | "poema.importChapterMarkers"
+            | "poema.publishChapterMarkers"
             | "poema.importCaptions"
             | "poema.replaceCaptions"
             | "poema.editChapterMarker"
@@ -504,6 +505,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.exciseRange", "Excise programme range", crate::poema_ranges::excise, true),
         spec("poema.isolateScratch", "Isolate camera scratch", crate::poema_scratch::isolate, true),
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
+        spec("poema.publishChapterMarkers", "Publish chapter markers", crate::poema_chapters::publish, true),
         spec("poema.editChapterMarker", "Edit chapter marker", crate::poema_chapters::edit, true),
         spec("poema.insertAudioTake", "Restore recorder take", crate::poema_audio_take::insert, true),
         spec("poema.calibrateAudioTake", "Calibrate recorder take", crate::poema_audio_take::calibrate, true),

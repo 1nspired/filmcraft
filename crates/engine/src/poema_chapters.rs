@@ -17,6 +17,112 @@ pub(crate) fn timestamp() -> Result<String> {
     let date = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, now.subsec_nanos()).ok_or_else(|| bad(CMD, "clock exceeds UTC range"))?;
     Ok(date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
+
+#[cfg(test)]
+mod authoring_tests {
+    use super::*;
+    use std::sync::Arc;
+    const PUBLISH: &str = "poema.publishChapterMarkers";
+    // Original @1nspired synthetic policy receipts; no client media or evidence.
+    fn fixture() -> (Session, ItemId) {
+        let mut s = Session::default();
+        let (mut p, q) = crate::demo::demo_project(&s.media);
+        p.sequence_mut(q).unwrap().markers.clear();
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        (s, q)
+    }
+    fn row(id: &str, seconds: i64) -> Value {
+        json!({"id":id,"time":(seconds*TICKS_PER_SECOND).to_string(),"name":format!("Own {id}"),"note":"Original synthetic policy receipt","color":"Blue","fields":["id","at","name","note","color","confidence","verification"],"props":{"confidence":8.5,"verification":{"status":"verified","evidence_id":"own-cue"}}})
+    }
+    #[test]
+    fn chapter_authoring_replaces_upserts_and_clears_with_stable_survivors_and_complete_undo() {
+        let (mut s, q) = fixture();
+        s.execute(PUBLISH, json!({"markers":[row("cm_a",1),row("cm_b",2)]})).unwrap();
+        let before = s.project.clone();
+        let a = s.project.sequence(q).unwrap().markers[0].id;
+        let depth = s.history.undo.len();
+        let mut moved = row("cm_a", 3);
+        moved["props"]["verification"] = json!({"status":"human_placed_unverified","by":"human"});
+        s.execute(PUBLISH, json!({"markers":[row("cm_c",0),moved]})).unwrap();
+        let actual = s.project.sequence(q).unwrap();
+        assert_eq!(actual.markers[1].id, a);
+        assert_eq!(actual.markers[1].start, Tick(3 * TICKS_PER_SECOND));
+        assert!(!read(&s.project, q).unwrap().unwrap().markers.values().any(|v| v.id == "cm_b"));
+        assert_eq!(read(&s.project, q).unwrap().unwrap().markers[&a.0.to_string()].props["verification"]["by"], "human");
+        let mut intended = before.sequence(q).unwrap().clone();
+        intended.markers = actual.markers.clone();
+        assert_eq!(*actual, intended, "only native chapter state changes");
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *s.project);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute(PUBLISH, json!({"markers":[]})).unwrap();
+        assert!(s.project.sequence(q).unwrap().markers.is_empty());
+        assert!(read(&s.project, q).unwrap().unwrap().markers.is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+    #[test]
+    fn chapter_authoring_refuses_invalid_suffix_order_aliases_and_foreign_evidence_atomically() {
+        let (mut s, q) = fixture();
+        s.execute(PUBLISH, json!({"markers":[row("cm_a",1)]})).unwrap();
+        let mut bad_field = row("cm_b", 2);
+        bad_field["fields"].as_array_mut().unwrap().push(json!("missing"));
+        let mut bad_color = row("cm_b", 2);
+        bad_color["color"] = json!("unknown-color");
+        for rows in
+            [vec![row("cm_a", 1), bad_field], vec![row("cm_a", 1), bad_color], vec![row("cm_b", 2), row("cm_c", 1)], vec![row("cm_a", 1), row("cm_a", 2)]]
+        {
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            let revision = s.revision;
+            assert!(s.execute(PUBLISH, json!({"markers":rows})).is_err());
+            assert_eq!(s.project, before);
+            assert_eq!(s.history.undo.len(), depth);
+            assert_eq!(s.revision, revision);
+        }
+        s.edit("Own stale evidence fixture", |p, _| {
+            p.sequence_mut(q).unwrap().markers[0].start = Tick::ZERO;
+            Ok(())
+        })
+        .unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        assert!(s.execute(PUBLISH, json!({"markers":[row("cm_a",1)]})).is_err());
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        Arc::make_mut(&mut s.project).item_mut(q).unwrap().metadata.remove(KEY);
+        let before = s.project.clone();
+        assert!(s.execute(PUBLISH, json!({"markers":[]})).is_err());
+        assert_eq!(s.project, before);
+    }
+    #[test]
+    fn chapter_authoring_checked_preview_has_no_prefix_and_one_owned_undo_and_push() {
+        let (mut s, q) = fixture();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let basis = s.execute("agent.document", json!({})).unwrap();
+        let preview=s.execute("agent.preview",json!({"token":basis["token"],"label":"Own complete chapter schedule","operations":[{"command":PUBLISH,"params":{"markers":[row("cm_a",1),row("cm_b",2)]}}]})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        assert!(events.try_recv().is_err());
+        let committed = s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.project.sequence(q).unwrap().markers.len(), 2);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+        assert!(events.try_recv().is_err());
+        let after = s.project.clone();
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+    }
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Alias {
@@ -137,6 +243,80 @@ pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
             state.markers.insert(id.0.to_string(), Alias { id: row.id, fields: row.fields, props: row.props, basis: start.0.to_string(), color: row.color });
         }
         markers.sort_by_key(|m| m.start);
+        p.sequence_mut(seq).ok_or(EngineError::NoSequence)?.markers = markers;
+        write(p, seq, &state)?;
+        Ok(json!({"markers":state.markers}))
+    })
+}
+
+/// Publish the complete result of Poema's unchanged chapter/evidence policy.
+/// Geometry remains ordinary native markers. Surviving editorial identities
+/// retain their native ids; the caller cannot address or bless foreign markers.
+pub(crate) fn publish(s: &mut Session, params: &Value) -> Result<Value> {
+    const PUBLISH: &str = "poema.publishChapterMarkers";
+    let r: Import = serde_json::from_value(params.clone()).map_err(|e| bad(PUBLISH, e.to_string()))?;
+    if r.markers.len() > 128 || serde_json::to_vec(params).map_err(|e| bad(PUBLISH, e.to_string()))?.len() > 48 * 1024 {
+        return Err(bad(PUBLISH, "chapter publication exceeds the bounded marker/evidence profile"));
+    }
+    let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    s.edit("Publish chapter markers", move |p, _| {
+        let old = read(p, seq)?;
+        let q = p.sequence(seq).ok_or(EngineError::NoSequence)?;
+        let mut retained = BTreeMap::new();
+        if old.as_ref().map_or(0, |v| v.markers.len()) != q.markers.len() {
+            return Err(bad(PUBLISH, "foreign or missing chapter evidence needs its own proof"));
+        }
+        for marker in &q.markers {
+            let a = old.as_ref().and_then(|v| v.markers.get(&marker.id.0.to_string())).ok_or_else(|| bad(PUBLISH, "missing chapter evidence"))?;
+            if a.basis != marker.start.0.to_string()
+                || marker.kind != MarkerKind::Chapter
+                || marker.duration != Tick::ZERO
+                || !marker.url.is_empty()
+                || !marker.author.is_empty()
+            {
+                return Err(bad(PUBLISH, "chapter evidence is stale or outside the proved point profile"));
+            }
+            retained.insert(a.id.clone(), marker.id);
+        }
+        let mut state = State { schema: 1, markers: BTreeMap::new() };
+        let mut markers = Vec::with_capacity(r.markers.len());
+        let mut identities = BTreeSet::new();
+        let mut previous = None;
+        for row in r.markers {
+            let start = tick(&row.time)?;
+            if previous.is_some_and(|prior| start <= prior) || !identities.insert(row.id.clone()) {
+                return Err(bad(PUBLISH, "chapter points need unique identities and strictly increasing addresses"));
+            }
+            previous = Some(start);
+            if row.name.as_ref().is_some_and(|v| v.len() > 8192) || row.note.as_ref().is_some_and(|v| v.len() > 8192) {
+                return Err(bad(PUBLISH, "chapter marker exceeds the text bound"));
+            }
+            let a = Alias { id: row.id.clone(), fields: row.fields, props: row.props, basis: start.0.to_string(), color: row.color.clone() };
+            check_alias(&a)?;
+            if a.fields.iter().any(|k| !NATIVE.contains(&k.as_str()) && !a.props.contains_key(k))
+                || a.props.keys().any(|k| !a.fields.contains(k))
+                || [("name", row.name.is_some()), ("note", row.note.is_some()), ("color", row.color.is_some())]
+                    .iter()
+                    .any(|(key, present)| a.fields.iter().any(|k| k == key) != *present)
+            {
+                return Err(bad(PUBLISH, "chapter field presence differs from its policy result"));
+            }
+            let (color, custom_color) = crate::commands::marker_color_p(&json!({"color":row.color}), PUBLISH)?.unwrap_or((Label::Green, None));
+            let id = retained.get(&row.id).copied().unwrap_or_else(|| MarkerId(p.alloc_id()));
+            markers.push(Marker {
+                id,
+                start,
+                duration: Tick::ZERO,
+                name: row.name.unwrap_or_default(),
+                comment: row.note.unwrap_or_default(),
+                color,
+                custom_color,
+                kind: MarkerKind::Chapter,
+                url: String::new(),
+                author: String::new(),
+            });
+            state.markers.insert(id.0.to_string(), a);
+        }
         p.sequence_mut(seq).ok_or(EngineError::NoSequence)?.markers = markers;
         write(p, seq, &state)?;
         Ok(json!({"markers":state.markers}))
