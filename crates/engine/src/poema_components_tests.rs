@@ -738,3 +738,27 @@ fn link_off_ripple_cannot_slide_following_sound_over_parked_sound() {
     assert_eq!(s.revision, revision);
     assert!(events.try_recv().is_err());
 }
+
+#[test]
+fn linked_trim_roll_parks_sound_at_the_beginning_of_the_whole_gesture() {
+    let (mut s, q, v, _a, nv, na) = linked_trim_fixture();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let basis = s.execute("agent.snapshot", json!({})).unwrap();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    s.execute("agent.apply",json!({"token":basis["token"],"operations":[
+        {"command":"poema.trimComponents","params":{"clip":v,"sourceIn":(TICKS_PER_SECOND*3/2).to_string(),"sourceOut":(3*TICKS_PER_SECOND).to_string()}},
+        {"command":"poema.trimComponents","params":{"clip":nv,"sourceIn":(TICKS_PER_SECOND*9/2).to_string(),"sourceOut":(6*TICKS_PER_SECOND).to_string(),"unlinked":true}}
+    ]})).unwrap();
+    assert_eq!(clip(&s, q, nv).start, Tick(TICKS_PER_SECOND * 3 / 2));
+    assert_eq!(clip(&s, q, na), before.sequence(q).unwrap().find_item(ClipId(na)).unwrap().1);
+    let links = ComponentLinks::read(&s.project, q).unwrap().unwrap();
+    let group = links.groups.iter().find(|g| g.members.contains(&na.to_string())).unwrap();
+    assert_eq!(group.offsets[&na.to_string()], TICKS_PER_SECOND.to_string());
+    assert_eq!(group.sync_offsets[&na.to_string()], (-TICKS_PER_SECOND / 2).to_string());
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "agent.apply");
+    assert!(events.try_recv().is_err());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}

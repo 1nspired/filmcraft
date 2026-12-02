@@ -224,7 +224,14 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                 } else if head.abs() > EPS {
                     let next_sync = tick(six(i128::from(sync.0) - head))?;
                     group.sync_offsets.insert(member.clone(), next_sync.0.to_string());
-                    group.offsets.insert(member.clone(), tick(six(i128::from(bed.start.0) - i128::from(start.0) - i128::from(next_sync.0)))?.0.to_string());
+                    group.offsets.insert(
+                        member.clone(),
+                        tick(six(i128::from(s.agent_bridge.component_audio_anchors.get(&audio).copied().unwrap_or(bed.start).0)
+                            - i128::from(start.0)
+                            - i128::from(next_sync.0)))?
+                        .0
+                        .to_string(),
+                    );
                 }
             }
         }
@@ -286,6 +293,34 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.agent_bridge.staging && q.find_item(target).is_some_and(|(_, c)| c != &old) {
         if let Some(identity) = q.find_item_mut(target).and_then(|(_, c)| c.identity.as_mut()) {
             identity.protection = Some("human".into());
+        }
+    }
+    // Keep the editor's link-OFF collision refusal addressable without ever
+    // returning an invalid cloned document or committing a successful prefix.
+    if r.unlinked && head.abs() > EPS {
+        if let Some(group) = associated.as_ref() {
+            for member in &group.members {
+                let parked = id(member)?;
+                if parked == target {
+                    continue;
+                }
+                let (lane, bed) = q.find_item(parked).ok_or_else(|| bad(CMD, "parked sound missing"))?;
+                let track = q.track(lane).ok_or_else(|| bad(CMD, "parked lane missing"))?;
+                for other in &track.items {
+                    if other.id != parked
+                        && i128::from(other.end().0) > i128::from(bed.start.0) + EPS * 11 / 10
+                        && i128::from(other.start.0) < i128::from(bed.end().0) - EPS * 11 / 10
+                    {
+                        return Err(bad(
+                            CMD,
+                            format!(
+                                "linked-selection-off overlap {}",
+                                json!({"parked":parked.0,"other":other.id.0,"at":bed.start.0.max(other.start.0).to_string(),"parkedStart":s.agent_bridge.component_audio_anchors.get(&parked).copied().unwrap_or(bed.start).0.to_string()})
+                            ),
+                        ));
+                    }
+                }
+            }
         }
     }
     q.check().map_err(|e| bad(CMD, e))?;
