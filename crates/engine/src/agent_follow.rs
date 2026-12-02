@@ -27,6 +27,10 @@ struct Request {
     scopes: Vec<Scope>,
     #[serde(default)]
     follow_appends: Vec<Append>,
+    /// Whole caller publications retain immutable cuts without inventing a
+    /// follow-audit entry. Each address must also have a real edit scope.
+    #[serde(default)]
+    archive_scopes: Vec<u64>,
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
     let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
@@ -36,6 +40,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || label.len() > 256
         || r.scopes.len() > 64
         || r.follow_appends.len() > 64
+        || r.archive_scopes.len() > 64
         || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
         || r.scopes.is_empty() && r.follow_appends.is_empty()
     {
@@ -58,7 +63,21 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         staged = next;
         results.extend(rows);
     }
-    let addressed: Vec<_> = r.follow_appends.iter().map(|append| ItemId(append.sequence)).collect();
+    let mut archived = BTreeSet::new();
+    for id in r.archive_scopes {
+        if !seen.contains(&id) || !archived.insert(id) {
+            return Err(bad(CMD, "archive scopes must be unique members of the explicit edit scopes"));
+        }
+    }
+    for id in &archived {
+        let before = poema_versions::address(&s.project, ItemId(*id))?.ok_or_else(|| bad(CMD, "archive scope needs native editorial identity/version"))?;
+        let after = poema_versions::address(&staged.project, ItemId(*id))?.ok_or_else(|| bad(CMD, "archive scope needs native editorial identity/version"))?;
+        if before.version == after.version {
+            return Err(bad(CMD, "archive scope requires a changed editorial version"));
+        }
+    }
+    let addressed: Vec<_> =
+        r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
     let mut history = (*poema_versions::captured_follows(s, &staged.project, &addressed)?).clone();
     seen.clear();
     for append in r.follow_appends {
@@ -298,6 +317,72 @@ mod imported_audit_tests {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+    // Original synthetic whole-caller archive fixture by @1nspired, using
+    // FilmCraft's own generated demonstration source.
+    fn archive_fixture() -> (Session, ItemId, filmcraft_project::ClipId, Value) {
+        let mut s = Session::default();
+        let (p, q) = crate::demo::demo_project(&s.media);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        let seq = s.project.sequence(q).unwrap();
+        let clip = seq.video_tracks[0].items[0].id;
+        let settings = &seq.settings;
+        let meta = json!({"schema":1,"project_id":"p_archive","sequence_id":"q_archive","root":{"version":1},"fields":["version"],"settings":{"width":settings.width,"height":settings.height,"fps":settings.frame_rate.as_f64()},"tracks":{},"assets":{},"links":{}});
+        Arc::make_mut(&mut s.project).items.get_mut(&q).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), meta.to_string());
+        (s, q, clip, meta)
+    }
+    #[test]
+    fn explicit_archive_scopes_keep_both_cuts_and_undone_numbers_without_a_fake_follow() {
+        let (mut s, q, clip, mut meta) = archive_fixture();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        meta["root"]["version"] = json!(2);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview=s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]}],"archiveScopes":[q.0]})).unwrap();
+        assert_eq!(s.project, before);
+        assert!(s.sequence_history.is_empty());
+        assert_eq!(s.history.undo.len(), depth);
+        let commit = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+        let after = s.project.clone();
+        assert!(s.sequence_history.follow_records.is_empty());
+        let versions = &s.sequence_history.versions["p_archive|q_archive"];
+        assert_eq!(*versions[&1].snapshot, *before);
+        assert_eq!(*versions[&2].snapshot, *after);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":commit["commit"]})).unwrap();
+        assert_eq!(s.project, before);
+        let info = s.execute("poema.versionInfo", json!({"sequence":q.0})).unwrap();
+        assert_eq!(info["currentVersion"], 1);
+        assert_eq!(info["nextVersion"], 3);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let loaded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(loaded.project, *before);
+        assert_eq!(loaded.history, *s.sequence_history);
+        s.execute("timeline.trim", json!({"clip":clip.0,"edge":"out","deltaFrames":-1})).unwrap();
+        let changed = s.project.clone();
+        meta["root"]["version"] = json!(3);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        assert!(s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]}],"archiveScopes":[q.0]})).unwrap_err().to_string().contains("unversioned native changes diverged"));
+        assert_eq!(s.project, changed);
+    }
+    #[test]
+    fn archive_scopes_refuse_duplicates_and_foreign_addresses_without_publishing_a_prefix() {
+        let (mut s, q, clip, _) = archive_fixture();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        assert!(s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}}]}],"archiveScopes":[q.0]})).unwrap_err().to_string().contains("requires a changed editorial version"));
+        for scopes in [vec![q.0, q.0], vec![u64::MAX], vec![q.0, u64::MAX]] {
+            let read = s.execute("agent.snapshot", json!({})).unwrap();
+            assert!(s.execute(CMD,json!({"token":read["token"],"scopes":[{"sequence":q.0,"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}}]}],"archiveScopes":scopes})).is_err());
+            assert_eq!(s.project, before);
+            assert!(s.sequence_history.is_empty());
+            assert_eq!(s.history.undo.len(), depth);
+            assert_eq!(s.revision, revision);
+        }
+    }
     #[test]
     fn follow_keeps_both_native_graphs_and_reserves_undone_version_numbers() {
         let mut s = Session::default();
