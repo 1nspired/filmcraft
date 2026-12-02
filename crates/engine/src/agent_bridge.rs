@@ -181,6 +181,8 @@ fn allowed(id: &str) -> bool {
             | "poema.configureClip"
             | "poema.retimePicture"
             | "poema.replacePicture"
+            | "poema.linkComponents"
+            | "poema.unlinkComponents"
             | "poema.patchClip"
             | "poema.setChannelSum"
             | "poema.setAudioFades"
@@ -463,6 +465,8 @@ fn spec(id: &'static str, label: &'static str, run: fn(&mut Session, &Value) -> 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
+        spec("poema.linkComponents", "Link components", crate::poema_component_links::link, true),
+        spec("poema.unlinkComponents", "Unlink components", crate::poema_component_links::unlink, true),
         spec("poema.replacePicture", "Replace picture source", crate::poema_replace::set, true),
         spec("poema.retimePicture", "Retime picture to exact frames", crate::poema_retime::set, true),
         spec("poema.setMonitor", "Set native Poema audition", crate::poema_monitor::set, true),

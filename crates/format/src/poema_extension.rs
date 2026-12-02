@@ -4,7 +4,7 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -47,6 +47,9 @@ fn has_carrier_mapping(value: &Value, depth: usize) -> Result<bool, FormatError>
         _ => {}
     }
     Ok(false)
+}
+fn has_component_links(project: &Project) -> bool {
+    project.items.values().any(|item| item.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY))
 }
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
@@ -156,6 +159,7 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
 }
 fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, FormatError> {
     let mut history = SequenceHistory::default();
+    let mut extension_version = 0;
     let mut required_state = Vec::new();
     if let Some(raw) = envelope.as_object_mut().and_then(|o| o.remove("poema_extension")) {
         // v1 had no carrier-clock mapping. Its migration is the model's explicit
@@ -171,6 +175,7 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
         }
         restore(envelope.get_mut("project").ok_or_else(|| error("project missing"))?, &extension.state)?;
+        extension_version = extension.version;
         required_state = extension.state;
         history = extension.history;
     } else if old {
@@ -208,6 +213,19 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         }
     }
     let mut loaded = super::loaded(env, found);
+    // Detect the feature only at typed Project metadata addresses. Ruling words
+    // and opaque provenance may name the key without enabling any link state.
+    if extension_version < 4
+        && (has_component_links(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_component_links(&v.snapshot)))
+    {
+        return Err(error("canonical link intent requires Poema extension version 4"));
+    }
+    filmcraft_project::ComponentLinks::validate_project(&loaded.project).map_err(error)?;
+    for versions in history.versions.values() {
+        for version in versions.values() {
+            filmcraft_project::ComponentLinks::validate_project(&version.snapshot).map_err(error)?;
+        }
+    }
     loaded.history = history;
     loaded.poema_migrated = old;
     Ok(loaded)
