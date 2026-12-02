@@ -244,8 +244,10 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         let item = staged.project.item(id).ok_or_else(|| bad(CMD, "assembly sequence missing"))?;
         let record: Value = serde_json::from_str(item.metadata.get(crate::poema_sequences::RECORD_KEY).ok_or_else(|| bad(CMD, "assembly catalog missing"))?)
             .map_err(|e| bad(CMD, e.to_string()))?;
-        if !record["props"]["style"]["assembly"].is_object() {
-            return Err(bad(CMD, "assembly audit requires a single-song assembly catalog"));
+        let style = &record["props"]["style"];
+        let album = style["album"]["tracks"].as_array().is_some_and(|tracks| !tracks.is_empty() && tracks.len() <= 8);
+        if !style["assembly"].is_object() && !album {
+            return Err(bad(CMD, "assembly audit requires a single-song or bounded album assembly catalog"));
         }
         let key = SequenceHistory::key(&address.project, &address.alias).map_err(|e| bad(CMD, e))?;
         if history.versions.get(&key).and_then(|versions| versions.get(&audit.version)).is_none_or(|version| version.native_sequence != id)

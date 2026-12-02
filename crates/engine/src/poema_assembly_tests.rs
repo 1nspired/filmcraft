@@ -33,6 +33,58 @@ fn publish(s: &mut Session, params: Value) -> Value {
     s.execute("agent.commitPreview", json!({"token":params["token"],"preview":prepared["preview"]})).unwrap()
 }
 #[test]
+fn album_audit_preserves_retained_cut_held_pointer_and_save_history_without_a_new_schema() {
+    let (mut s, _, source) = fixture();
+    let (mut params, added) = request(&mut s, source);
+    params["creations"][0]["record"]["props"]["style"] =
+        json!({"album":{"tracks":[{"track":1,"song_asset_id":"a_song","offset":0,"duration":1,"sequence_id":"q_track"}]}});
+    publish(&mut s, params);
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    let held = s.execute("agent.holdCurrent", json!({"token":read["token"],"sequence":added.0,"version":1,"standingVersion":0,"receipt":{"created":"2026-11-29T15:09:00Z","placed":1,"slots":1,"assembly":true}})).unwrap();
+    let graph = s.project.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    publish(&mut s, json!({"token":read["token"],"scopes":[],"assemblyAudits":[{"sequence":added.0,"version":1}]}));
+    let key = SequenceHistory::key("p_assembly", "q_assembly").unwrap();
+    let audit = s.sequence_history.assembly_audits[&key].clone();
+    assert_eq!(audit.file, "assembly_q_assembly_v1.json");
+    assert_eq!(s.project, graph);
+    assert_eq!(s.history.undo.len(), depth);
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":read["token"],"commit":held["native"]["commit"]})).unwrap();
+    assert_eq!(s.sequence_history.assembly_audits[&key], audit);
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    s.execute("agent.redo", json!({"token":read["token"],"commit":held["native"]["commit"]})).unwrap();
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["poema_extension"]["version"], 8);
+    let loaded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(loaded.history, *s.sequence_history);
+    assert_eq!(loaded.project, *s.project);
+}
+#[test]
+fn album_audit_refuses_missing_empty_or_over_budget_catalog_before_any_prefix() {
+    for tracks in [Value::Null, json!([]), json!(vec![json!({}); 9])] {
+        let (mut s, _, source) = fixture();
+        let (mut params, added) = request(&mut s, source);
+        params["creations"][0]["record"]["props"]["style"] = json!({"album":{"tracks":tracks}});
+        publish(&mut s, params);
+        let graph = s.project.clone();
+        let history = s.sequence_history.clone();
+        let depth = s.history.undo.len();
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        assert!(
+            s.execute("agent.previewProject", json!({"token":read["token"],"scopes":[],"assemblyAudits":[{"sequence":added.0,"version":1}]}))
+                .unwrap_err()
+                .to_string()
+                .contains("bounded album")
+        );
+        assert_eq!(s.project, graph);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+}
+#[test]
 fn new_assembly_is_one_edit_with_real_empty_and_populated_archives_and_unchanged_foreground() {
     let (mut s, foreground, source) = fixture();
     let before = s.project.clone();
