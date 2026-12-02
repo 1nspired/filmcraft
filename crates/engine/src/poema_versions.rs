@@ -122,8 +122,15 @@ pub(crate) fn capture_import_seed(original: &Session, next: &Arc<Project>, histo
 /// A follow promises to keep the prior cut even before a held proposal has
 /// established this namespace. Do not reuse a version after cut Undo.
 pub(crate) fn captured_follows(s: &Session, next: &Arc<Project>, scopes: &[ItemId]) -> Result<Arc<SequenceHistory>> {
+    captured_project(s, &s.project, next, scopes)
+}
+/// Existing cuts are compared with the actual read basis, before private media
+/// imports change the catalog/allocator signature. Only newly created cuts use
+/// their real private empty-v0 graph. The archived divergence check stays exact.
+pub(crate) fn captured_project(s: &Session, creations: &Arc<Project>, next: &Arc<Project>, scopes: &[ItemId]) -> Result<Arc<SequenceHistory>> {
     for id in scopes {
-        let before = required(&s.project, *id)?;
+        let basis = if s.project.sequence(*id).is_some() { &s.project } else { creations };
+        let before = required(basis, *id)?;
         let after = required(next, *id)?;
         if before.project != after.project || before.alias != after.alias {
             return Err(bad(CMD, "follow scopes must retain their native editorial identity"));
@@ -136,17 +143,18 @@ pub(crate) fn captured_follows(s: &Session, next: &Arc<Project>, scopes: &[ItemI
             return Err(bad(CMD, "follow publication must allocate the exact next native editorial version"));
         }
         if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version))
-            && prior.signature != signature(&s.project, *id)?
+            && prior.signature != signature(basis, *id)?
         {
             return Err(bad(CMD, "unversioned native changes diverged from the immutable prior version; no follow published"));
         }
     }
     let mut history = (*captured(s, next)?).clone();
     for id in scopes {
-        let before = required(&s.project, *id)?;
+        let basis = if s.project.sequence(*id).is_some() { &s.project } else { creations };
+        let before = required(basis, *id)?;
         let after = required(next, *id)?;
         if before.version != after.version {
-            retain(&mut history, s.project.clone(), &before)?;
+            retain(&mut history, basis.clone(), &before)?;
             retain(&mut history, next.clone(), &after)?;
         }
     }

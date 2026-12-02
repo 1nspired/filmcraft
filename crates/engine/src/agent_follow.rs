@@ -176,7 +176,12 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     }
     let addressed: Vec<_> =
         r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
-    let mut history = (*poema_versions::captured_follows(&archive_basis, &staged.project, &addressed)?).clone();
+    let mut history = (*if created_sequences.is_empty() {
+        poema_versions::captured_follows(s, &staged.project, &addressed)?
+    } else {
+        poema_versions::captured_project(s, &archive_basis.project, &staged.project, &addressed)?
+    })
+    .clone();
     for id in r.import_seeds {
         if !created_sequences.contains(&id) || !seen.contains(&id) || addressed.contains(&ItemId(id)) {
             return Err(bad(CMD, "import seeds must identify their own new, edited creation, outside follow/archive scopes"));

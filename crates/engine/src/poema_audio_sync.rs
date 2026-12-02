@@ -114,6 +114,35 @@ mod tests {
         assert_eq!(s.history.undo.len(), depth);
     }
     #[test]
+    fn audio_audition_new_recorder_import_keeps_the_exact_pre_import_archive_and_undo() {
+        let (mut s, q, c) = fixture();
+        s.services = Arc::new(crate::FsServices);
+        let publish = |s: &mut Session, version: u64, imports: Value| {
+            let read = s.execute("agent.document", json!({})).unwrap();
+            let mut meta: Value = serde_json::from_str(&s.project.item(ItemId(q)).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+            meta["root"]["version"] = json!(version);
+            let preview=s.execute("agent.previewProject",json!({"token":read["token"],"mediaImports":imports,"scopes":[{"sequence":q,"operations":[{"command":"timeline.trim","params":{"clip":c,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"sequence":q,"metadata":meta}}]}],"archiveScopes":[q],"audioSync":params(q)})).unwrap();
+            s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap()
+        };
+        publish(&mut s, 2, json!([]));
+        let before = s.project.clone();
+        let path = std::env::temp_dir().join(format!("fc-audition-recorder-{}.wav", crate::agent_bridge::fresh_owner()));
+        let mut bytes = crate::previews::wav_header_f32(48, 48000).unwrap().to_vec();
+        bytes.resize(bytes.len() + 48 * 2 * 4, 0);
+        std::fs::write(&path, &bytes).unwrap();
+        let result = publish(&mut s, 3, json!([path]));
+        let key = "p_audio|q_audio";
+        assert_eq!(*s.sequence_history.versions[key][&2].snapshot, *before);
+        assert_eq!(s.project.items.len(), before.items.len() + 1);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let read = s.execute("agent.document", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":result["commit"]})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+        assert_eq!(*s.sequence_history.versions[key][&2].snapshot, *before);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
     fn audio_audition_stale_and_consumed_preview_cannot_change_current_sound_state() {
         let (mut s, q, c) = fixture();
         let (read, prepared) = preview(&mut s, q, c, params(q)).unwrap();
