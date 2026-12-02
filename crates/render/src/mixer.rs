@@ -1047,10 +1047,35 @@ pub(crate) fn mix_graph_at(
             c.clear();
         }
     }
+    let mut channels: Vec<Vec<f32>> = out.into_iter().map(|c| c[skip..].to_vec()).collect();
+    // Resolve clip references once for this immutable audio block, rather than
+    // searching the picture cut at each sample. Gain remains sample accurate.
+    let envelopes: Vec<_> = seq
+        .program_transitions
+        .iter()
+        .filter(|f| matches!(f, filmcraft_project::ProgramTransition::Fade { .. }))
+        .filter_map(|f| f.window(seq).map(|window| (f, window)))
+        .collect();
+    if !envelopes.is_empty() {
+        // Apply after the complete master processing, at each OUTPUT sample.
+        // Latency preroll and nested requests must not shift the envelope.
+        for i in 0..frames {
+            let t = Tick::from_units(start.saturating_add(i as i64), i64::from(sr));
+            let gain = envelopes.iter().map(|(f, window)| f.gain_in_window(*window, t)).product::<f64>() as f32;
+            for channel in &mut channels {
+                channel[i] *= gain;
+            }
+        }
+    }
     if let Some(l) = live {
+        if !envelopes.is_empty()
+            && let Some((_, peak)) = meters.iter_mut().find(|(id, _)| *id == plan.strips[ns - 1].track.id)
+        {
+            *peak = channels.iter().map(|c| c.iter().fold(0.0_f32, |a, v| a.max(v.abs()))).collect();
+        }
         l.post_meters(&meters);
     }
-    AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+    AudioBuffer { sample_rate: sr, channels }
 }
 
 #[cfg(test)]

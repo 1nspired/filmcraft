@@ -159,6 +159,10 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         let mut h = Fnv128::new();
         h.json(&HASH_VERSION);
         h.json(&seq.settings);
+        if !seq.program_transitions.is_empty() {
+            h.json(&seq.program_transitions.iter().map(|f| (f, f.window(seq))).collect::<Vec<_>>());
+            h.json(&("programme-origin", fa));
+        }
         h.json(&(fb - fa));
         let mut clips = Vec::new();
         let mut absolute = false;
@@ -248,6 +252,9 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let any_solo = seq.audio_tracks.iter().any(|t| t.solo);
     let mut global = Fnv128::new();
     global.json(&(HASH_VERSION, "audio", sr, seq.master_volume_db, &seq.master_effects, &seq.master_mixer, any_solo));
+    if !seq.program_transitions.is_empty() {
+        global.json(&seq.program_transitions.iter().map(|f| (f, f.window(seq))).collect::<Vec<_>>());
+    }
     for (ti, tr) in seq.audio_tracks.iter().enumerate() {
         global.json(&(ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer));
     }
@@ -347,6 +354,9 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
         ItemKind::Script(_) => h.json(&"script-not-media"),
         ItemKind::Sequence(s) => {
             h.json(&("sequence", &s.settings));
+            if !s.program_transitions.is_empty() {
+                h.json(&s.program_transitions.iter().map(|f| (f, f.window(s))).collect::<Vec<_>>());
+            }
             if kind == TrackKind::Audio {
                 // the nest's sound is the nested sequence's whole mix (see `audio_segments`)
                 h.json(&("mix", s.master_volume_db, &s.master_effects, &s.master_mixer, &s.submix_tracks, &s.multicam));
@@ -526,7 +536,13 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
 /// A single clip that plays natively: no standard effects, untouched fixed effects, normal speed,
 /// source frame size and rate equal to the sequence's.
 fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
-    if it.has_standard_effects() || it.has_modified_intrinsics() || (it.speed - 1.0).abs() > 1e-9 || it.reverse || it.frame_hold.is_some() {
+    if !seq.program_transitions.is_empty()
+        || it.has_standard_effects()
+        || it.has_modified_intrinsics()
+        || (it.speed - 1.0).abs() > 1e-9
+        || it.reverse
+        || it.frame_hold.is_some()
+    {
         return false;
     }
     match project.item(it.item).map(|p| &p.kind) {

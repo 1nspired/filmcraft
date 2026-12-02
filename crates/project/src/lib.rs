@@ -15,6 +15,8 @@ pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, li
 mod framing;
 pub use framing::{FRAME_LAYOUT_KEY, FrameLayout, PicturePose, REFRAME_KEY, Reframe};
 mod program_extent;
+mod program_transitions;
+pub use program_transitions::ProgramTransition;
 mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};
 pub use program_extent::ProgramExtentPolicy;
@@ -387,6 +389,7 @@ impl Project {
     pub fn new_sequence(&mut self, name: &str, settings: SequenceSettings, v: usize, a: usize, bin: Option<BinId>) -> ItemId {
         let mut seq = Sequence {
             program_extent: None,
+            program_transitions: Vec::new(),
             settings,
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),

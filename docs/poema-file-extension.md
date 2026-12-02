@@ -4,7 +4,7 @@ The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revis
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 5 retains versions 1–4’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+Extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
@@ -82,3 +82,29 @@ mandatory discriminator and v5 requirement prevent older readers losing intent.
 Legacy reframe imports and unproved mixed geometry/format workflows stay gated
 until their own complete proofs. Files, raw Motion and history remain native;
 there is no Node pose cache or fallback writer.
+
+## Programme-wide picture and mix envelopes (extension v6)
+
+Version6 persists optional native Sequence.program_transitions by exact typed
+project address. An ordinary metadata key with the same spelling remains in
+the ordinary core and cannot acquire the Poema discriminator.
+A dip references its neighboring spine clips; a terminal fade
+references its ending picture. Native geometry supplies their current endpoints,
+and the next spine clip (or programme end) supplies terminal restore. Neither
+Poema annotations nor saved host timestamps supply rendered geometry. Native
+Session commands own replacement/removal, clone-and-check, journal and Undo.
+Invalid identities, missing/nonneighboring pictures, incompatible spans and
+unknown fields refuse; live and archived graphs labeled older than6 refuse.
+Versions1–5 without the new state still load; upstream schema19 and craft-libs
+remain unchanged. The mandatory discriminator protects against silent loss.
+
+Picture envelopes follow FilmCraft's existing dip-to-black linear-light law,
+after the entire overlay/caption composite. Active frames use the exact CPU
+composite in GPU plans, including nests. Terminal fades attenuate every output
+sample after the complete master mix/DSP and hold silence/black until the next
+program block. Preview hashes include the native picture endpoints that move
+the envelopes; direct-source playback cannot bypass them. Legacy encoded-pixel
+fade and block-held audio differences are diagnostics, not an emulation mode.
+
+Tests construct original colour-matte/analytic sound and command/format fixtures
+in code, credited @1nspired. Existing platform lease refusals remain unchanged.

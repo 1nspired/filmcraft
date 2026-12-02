@@ -61,6 +61,9 @@ mod poema_framing_tests;
 mod poema_human_trim;
 mod poema_metadata;
 mod poema_monitor;
+mod poema_program_transitions;
+#[cfg(test)]
+mod poema_program_transitions_tests;
 mod poema_replace;
 mod poema_retime;
 mod poema_scalar_curve;
@@ -1084,6 +1087,7 @@ impl Session {
         poema_monitor::validate(edited)?;
         filmcraft_project::ComponentLinks::validate_project(edited).map_err(EngineError::Other)?;
         filmcraft_project::FrameLayout::validate_project(edited).map_err(EngineError::Other)?;
+        filmcraft_project::ProgramTransition::validate_project(edited).map_err(EngineError::Other)?;
         match edited.nest_cycle() {
             Some(id) if self.project.nest_cycle().is_none() => {
                 let name = edited.item(id).map(|i| i.name.as_str()).unwrap_or_default();

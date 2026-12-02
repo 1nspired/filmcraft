@@ -141,6 +141,8 @@ impl SequenceSettings {
 pub struct Sequence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_extent: Option<super::ProgramExtentPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program_transitions: Vec<super::ProgramTransition>,
     pub settings: SequenceSettings,
     pub video_tracks: Vec<Track>,
     pub audio_tracks: Vec<Track>,

@@ -88,7 +88,8 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
         }
     };
     let cut_changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?
-        && !crate::poema_audio_fades::same_project_up_to_envelope_layout(&project, &staged.project)?;
+        && !crate::poema_audio_fades::same_project_up_to_envelope_layout(&project, &staged.project)?
+        && !crate::poema_program_transitions::cancelled_allocator_only(&project, &staged.project, p)?;
     let history = project_scope.then(|| staged.sequence_history.clone());
     let changed = cut_changed || history.as_ref().is_some_and(|h| **h != *s.sequence_history);
     let document = native_document::read(&mut staged, &Value::Null)?;
