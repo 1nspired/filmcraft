@@ -231,7 +231,7 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             }
             // v8 now carries the native assembly audit. Keep exercising an
             // unknown future version, with every refusal assertion unchanged.
-            1 => wire["poema_extension"]["version"] = serde_json::json!(10),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(11),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {
@@ -432,4 +432,26 @@ fn v4_opaque_framing_words_remain_ordinary_words_and_malformed_typed_intent_refu
         .annotations
         .insert(filmcraft_project::REFRAME_KEY.into(), serde_json::json!({"scale":9,"x":0,"y":0}).to_string());
     assert!(try_encode_with_history(&p, None, None, false).is_err());
+}
+
+// Original synthetic candidate-pick receipt by @1nspired. No client data.
+#[test]
+fn native_fit_pick_receipts_use_only_their_own_extension_and_refuse_old_numbering() {
+    let (p, mut h) = mapped_fixture();
+    let row = serde_json::json!({"schema":2,"id":"fr_synthetic_choice","via":"candidate-pick","kind":"pick","op":"fit_window","class":"taste","train":true,
+        "source":{"timeline_id":"q_fixture"},"proposal":{"sequence":"q_fixture","candidates":[{"in":0,"out":1}]},
+        "result":{"version":1,"chosen":0},"before":[{}],"after":[{}],"provenance":{"by":"human"}});
+    h.fit_pick_records.insert("p_fixture|q_fixture".into(), vec![row]);
+    let bytes = try_encode_with_history(&p, None, Some(&h), true).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+    assert_eq!(wire["poema_extension"]["version"], 10);
+    let loaded = decode(&bytes).unwrap();
+    assert_eq!(loaded.project, p);
+    assert_eq!(loaded.history, h);
+    assert_eq!(try_encode_with_history(&loaded.project, None, Some(&loaded.history), true).unwrap(), bytes);
+    let mut mislabeled = wire;
+    mislabeled["poema_extension"]["version"] = serde_json::json!(9);
+    let error = decode(&serde_json::to_vec(&mislabeled).unwrap()).unwrap_err().to_string();
+    assert!(error.contains("fit-pick receipts require Poema extension version 10"), "{error}");
 }
