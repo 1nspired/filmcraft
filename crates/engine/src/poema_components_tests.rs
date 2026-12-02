@@ -419,3 +419,110 @@ fn audio_take_separated_parts_carve_one_neighbour_into_three_pieces() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project, before);
 }
+
+fn scratch_fixture() -> (Session, ItemId, u64, u64) {
+    let (mut s, q, item) = fixture();
+    let out = s.execute("poema.insertComponents", intent(&s, item, 0, 4, 0, "scratch_pair")).unwrap();
+    let audio = out["audio"].as_u64().unwrap();
+    let video = out["video"].as_u64().unwrap();
+    for (clip, id) in [(audio, "scratch_audio"), (video, "scratch_picture")] {
+        s.execute("poema.setCarrier", json!({"clip":clip,"identity":{"id":id,"handoffSpans":[]}})).unwrap();
+    }
+    (s, q, audio, video)
+}
+fn scratch_intent(audio: u64, fade: f64) -> Value {
+    json!({"clips":[audio],"keep":[{"start":TICKS_PER_SECOND.to_string(),"end":(3*TICKS_PER_SECOND).to_string()}],"fade":fade,"event":"applause"})
+}
+#[test]
+fn scratch_mask_splits_only_sound_and_keeps_links_carriers_one_undo_and_journal() {
+    let (mut s, q, audio, video) = scratch_fixture();
+    let before = s.project.clone();
+    let picture = clip(&s, q, video).clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let result = s.execute("poema.isolateScratch", scratch_intent(audio, 1.0)).unwrap();
+    assert_eq!(result["pieces"], 3);
+    assert_eq!(result["kept"], 1);
+    assert_eq!(result["muted"], 2);
+    assert_eq!(clip(&s, q, video), &picture);
+    let sequence = s.project.sequence(q).unwrap();
+    let sound = &sequence.audio_tracks[0].items;
+    assert_eq!(sound.iter().map(|c| c.enabled).collect::<Vec<_>>(), vec![false, true, false]);
+    assert_eq!(sound[0].id.0, audio);
+    let window = filmcraft_project::AudioWindow::from_effect(sound[1].effect("clip_audio_window").unwrap()).unwrap();
+    assert_eq!((window.in_source, window.out_source), (1.0, 3.0));
+    let links = ComponentLinks::read(&s.project, q).unwrap().unwrap();
+    assert_eq!(links.groups[0].members.len(), 4);
+    for c in sound {
+        assert_eq!(links.groups[0].offsets[&c.id.0.to_string()], c.start.0.to_string());
+        assert!(c.identity.as_ref().unwrap().annotations.contains_key("poema.scratchIsolation.v1"));
+    }
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.isolateScratch");
+    assert!(events.try_recv().is_err());
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+}
+#[test]
+fn scratch_windows_survive_the_ordinary_human_razor_and_native_file() {
+    let (mut s, q, audio, _) = scratch_fixture();
+    s.execute("poema.isolateScratch", scratch_intent(audio, 1.0)).unwrap();
+    let middle = s.project.sequence(q).unwrap().audio_tracks[0].items[1].id;
+    s.execute("poema.unlinkComponents", json!({"clips":[middle.0]})).unwrap();
+    let before = clip(&s, q, middle.0).effect("clip_audio_window").unwrap().clone();
+    s.execute("timeline.razor", json!({"clip":middle.0,"time":2*TICKS_PER_SECOND})).unwrap();
+    let halves = s.project.sequence(q).unwrap().audio_tracks[0].items.iter().filter(|c| c.enabled).collect::<Vec<_>>();
+    assert_eq!(halves.len(), 2);
+    for c in halves {
+        assert_eq!(c.effect("clip_audio_window"), Some(&before));
+    }
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["poema_extension"]["version"], 9);
+    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *s.project);
+    let mut downgraded = wire;
+    downgraded["poema_extension"]["version"] = json!(8);
+    assert!(filmcraft_format::decode(&serde_json::to_vec(&downgraded).unwrap()).unwrap_err().to_string().contains("version 9"));
+}
+#[test]
+fn scratch_mask_manual_mute_and_late_refusal_preserve_the_original() {
+    let (mut s, q, audio, _) = scratch_fixture();
+    s.execute("poema.patchClip", json!({"clip":audio,"enabled":false})).unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let mut late = scratch_intent(audio, 1.0);
+    late["clips"] = json!([audio, u64::MAX]);
+    assert!(s.execute("poema.isolateScratch", late).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
+    let result = s.execute("poema.isolateScratch", scratch_intent(audio, 1.0)).unwrap();
+    assert_eq!(result["kept"], 0);
+    assert!(s.project.sequence(q).unwrap().audio_tracks[0].items.iter().all(|c| !c.enabled));
+}
+#[test]
+fn scratch_mask_empty_overlap_and_locked_requests_leave_no_prefix() {
+    let (mut s, _, audio, _) = scratch_fixture();
+    let mut empty = scratch_intent(audio, 0.0);
+    empty["keep"] = json!([]);
+    let mut excessive = scratch_intent(audio, 0.0);
+    excessive["fade"] = json!(6);
+    for invalid in [empty, excessive] {
+        let before = s.project.clone();
+        assert!(s.execute("poema.isolateScratch", invalid).is_err());
+        assert_eq!(s.project, before);
+    }
+    let mut overlap = scratch_intent(audio, 1.0);
+    overlap["keep"] =
+        json!([{"start":"0","end":(2*TICKS_PER_SECOND).to_string()},{"start":TICKS_PER_SECOND.to_string(),"end":(3*TICKS_PER_SECOND).to_string()}]);
+    let before = s.project.clone();
+    assert!(s.execute("poema.isolateScratch", overlap).is_err());
+    assert_eq!(s.project, before);
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    s.execute("timeline.setTrack", json!({"track":track.0,"locked":true})).unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("poema.isolateScratch", scratch_intent(audio, 1.0)).is_err());
+    assert_eq!(s.project, before);
+}

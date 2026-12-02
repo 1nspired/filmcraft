@@ -78,6 +78,7 @@ mod poema_program_transitions_tests;
 mod poema_replace;
 mod poema_retime;
 mod poema_scalar_curve;
+mod poema_scratch;
 mod poema_sequences;
 #[cfg(test)]
 mod poema_sequences_tests;

@@ -231,7 +231,7 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             }
             // v8 now carries the native assembly audit. Keep exercising an
             // unknown future version, with every refusal assertion unchanged.
-            1 => wire["poema_extension"]["version"] = serde_json::json!(9),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(10),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {

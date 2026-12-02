@@ -12,6 +12,21 @@ Save, checkpoint, autosave and recovery use fallible serialization and propagate
 
 Synthetic original fixtures in crates/format/src/poema_extension_tests.rs independently build historical envelopes, retain every value on migration, reopen current files exactly, exercise corrupt extensions and show the unchanged shared upstream decoder's refusal. No client film or media is read.
 
+## Source-anchored scratch windows (v9)
+
+The optional native `clip_audio_window` intrinsic stores fade durations, source
+anchors and curve laws. Physical source cuts retain those anchors, so a fade
+does not restart at a component boundary. `poema.scratchIsolation.v1` on native
+clip identity retains classifier event/kept intent. The native project remains
+the only geometry, mute and audible-envelope writer.
+
+Either state in the current project or immutable archived versions requires
+Poema extension v9. A lower mislabeled version refuses, as do invalid/ambiguous
+windows. Older builds refuse v9 instead of silently ignoring the new audible
+state. Existing ordinary fades are unchanged. Projects without the new state
+continue to emit v7/v8 according to their existing essential state; upstream
+schema19, craft-libs and legacy v16–v22 meanings remain unchanged.
+
 ## Platforms and managed file leases
 
 Single-song assembly receipts use extension v8 only when their native essential
