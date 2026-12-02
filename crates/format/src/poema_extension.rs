@@ -78,6 +78,9 @@ fn error(s: impl Into<String>) -> FormatError {
 }
 fn has_audio_sync(project: &Project) -> bool {
     !project.poema_audio_sync.is_empty()
+        || project.items.values().any(|i| {
+            i.metadata.get("poema.editorial.v1").and_then(|raw| serde_json::from_str::<Value>(raw).ok()).is_some_and(|v| v.get("track_order").is_some())
+        })
 }
 fn audio_sync_address(path: &[String]) -> bool {
     path.len() == 1 && path[0] == "poema_audio_sync"

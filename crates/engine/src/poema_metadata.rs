@@ -25,6 +25,10 @@ struct Metadata {
     clock: Option<filmcraft_time::FrameRate>,
     fields: Vec<String>,
     tracks: BTreeMap<String, TrackMetadata>,
+    /// Cross-kind presentation only. Within each kind the native lane order
+    /// remains authoritative for compositing and mixing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    track_order: Option<Vec<String>>,
     assets: BTreeMap<String, String>,
     #[serde(default)]
     links: BTreeMap<String, Value>,
@@ -93,6 +97,23 @@ pub(crate) fn set(s: &mut Session, params: &Value) -> Result<Value> {
             return Err(bad("poema.setSequenceMetadata", "unknown native asset or invalid alias"));
         }
     }
+    if let Some(order) = &meta.track_order {
+        let physical: Vec<_> = q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.id.0).chain(q.caption_tracks.iter().map(|t| t.id.0)).collect();
+        if order.len() != physical.len() || order.iter().collect::<std::collections::BTreeSet<_>>() != aliases || meta.tracks.len() != physical.len() {
+            return Err(bad("poema.setSequenceMetadata", "presentation order must name every native lane exactly once"));
+        }
+        for ids in [
+            q.video_tracks.iter().map(|t| t.id.0).collect::<Vec<_>>(),
+            q.audio_tracks.iter().map(|t| t.id.0).collect(),
+            q.caption_tracks.iter().map(|t| t.id.0).collect(),
+        ] {
+            let expected: Vec<_> = ids.iter().filter_map(|id| meta.tracks.get(&id.to_string()).map(|t| t.id.as_str())).collect();
+            let actual: Vec<_> = order.iter().map(String::as_str).filter(|alias| expected.contains(alias)).collect();
+            if expected.len() != ids.len() || actual != expected {
+                return Err(bad("poema.setSequenceMetadata", "presentation order cannot reorder native lanes within a kind"));
+            }
+        }
+    }
     let value = serde_json::to_string(&meta).map_err(|e| bad("poema.setSequenceMetadata", e.to_string()))?;
     if value.len() > 64 * 1024 {
         return Err(bad("poema.setSequenceMetadata", "editorial metadata exceeds 64 KiB"));
@@ -122,6 +143,46 @@ mod tests {
     fn request(s: &Session) -> Value {
         let q = s.active_sequence().unwrap();
         json!({"metadata":{"schema":1,"project_id":"p_fixture","sequence_id":"q_original","root":{"note":"editorial note"},"settings":{"width":q.settings.width,"height":q.settings.height,"fps":(q.settings.frame_rate.num as f64)/(q.settings.frame_rate.den as f64)},"fields":["note"],"tracks":{},"assets":{},"links":{}}})
+    }
+    #[test]
+    fn cross_kind_presentation_order_is_native_undoable_but_cannot_reorder_physical_lanes() {
+        let mut s = demo();
+        s.execute("sequence.addTracks", json!({"video":1,"audio":0,"submix":0,"videoAfter":"last"})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let mut p = request(&s);
+        let mut order = Vec::new();
+        for (kind, ids) in [
+            ("v", q.video_tracks.iter().map(|t| t.id.0).collect::<Vec<_>>()),
+            ("a", q.audio_tracks.iter().map(|t| t.id.0).collect()),
+            ("cap", q.caption_tracks.iter().map(|t| t.id.0).collect()),
+        ] {
+            for (index, id) in ids.iter().enumerate() {
+                let alias = format!("{kind}{}", index + 1);
+                p["metadata"]["tracks"][id.to_string()] = json!({"id":alias,"fields":[],"props":{}});
+                order.push(alias);
+            }
+        }
+        order.rotate_left(q.video_tracks.len());
+        p["metadata"]["track_order"] = json!(order);
+        let before = s.project.clone();
+        s.execute("poema.setSequenceMetadata", p.clone()).unwrap();
+        let current = s.project.clone();
+        let depth = s.history.undo.len();
+        for invalid in [json!(["v1", "v1"]), json!(["missing"]), {
+            let mut reversed = order.clone();
+            let a = reversed.iter().position(|id| id == "v1").unwrap();
+            let b = reversed.iter().position(|id| id == "v2").unwrap();
+            reversed.swap(a, b);
+            json!(reversed)
+        }] {
+            let mut bad = p.clone();
+            bad["metadata"]["track_order"] = invalid;
+            assert!(s.execute("poema.setSequenceMetadata", bad).is_err());
+            assert!(std::sync::Arc::ptr_eq(&current, &s.project));
+            assert_eq!(s.history.undo.len(), depth);
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &s.project));
     }
     #[test]
     fn metadata_is_one_native_undo_and_repeating_it_is_a_noop() {

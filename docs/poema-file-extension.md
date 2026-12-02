@@ -396,3 +396,10 @@ their prior extension version; upstream numbering and craft-libs are unchanged.
 Version 11 is reserved for the separate, held film-format work and is explicitly
 unsupported on this branch; supporting it requires composing and qualifying that
 implementation, not accepting its number alone. Original fixtures: @1nspired.
+
+The same v12 feature retains an optional native editorial `track_order` for
+cross-kind presentation (for example, a Sync audio lane appended after the empty
+caption lane). It must name every physical lane exactly once and cannot reorder
+lanes within any kind. Actual native audio/video lane order still determines
+mixing and compositing. Old readers refuse this presentation state even if an
+audition map is absent; the order participates in normal native Undo.

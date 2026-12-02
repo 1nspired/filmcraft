@@ -49,6 +49,28 @@ fn invalid_or_unwrapped_audio_audition_state_refuses_instead_of_being_dropped() 
     p.poema_audio_sync.insert("p_fixture".into(), malformed.to_string());
     assert!(try_encode_with_history(&p, None, None, false).is_err());
 }
+#[test]
+fn audio_audition_presentation_order_alone_is_required_current_and_archived_state() {
+    let (mut p, mut history) = fixture();
+    let q = p.sequences().next().unwrap().id;
+    let mut metadata: Value = serde_json::from_str(&p.item(q).unwrap().metadata["poema.editorial.v1"]).unwrap();
+    metadata["track_order"] = serde_json::json!(["cap1", "v1", "a1"]);
+    p.item_mut(q).unwrap().metadata.insert("poema.editorial.v1".into(), metadata.to_string());
+    for versions in history.versions.values_mut() {
+        for version in versions.values_mut() {
+            Arc::make_mut(version).snapshot = Arc::new(p.clone());
+        }
+    }
+    for live in [p.clone(), fixture().0] {
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        wire["poema_extension"]["version"] = serde_json::json!(10);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 12"));
+    }
+}
 
 #[test]
 fn programme_envelopes_require_v6_in_live_and_archived_native_graphs() {
