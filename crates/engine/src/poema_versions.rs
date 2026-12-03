@@ -367,6 +367,184 @@ pub(crate) fn document(s: &mut Session, p: &Value) -> Result<Value> {
     let v = archived(s, &r)?;
     crate::native_document::read(&mut reader(s, &v), &Value::Null)
 }
+// Historical selection reads an immutable native graph, never caller replacement JSON.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectVersion {
+    token: String,
+    sequence: u64,
+    version: u64,
+    #[serde(default)]
+    stamp: Option<RestoreStamp>,
+    #[serde(default)]
+    catalog: Option<CatalogSeed>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogSeed {
+    name: String,
+    props: serde_json::Map<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreStamp {
+    created: String,
+    diff: Value,
+}
+fn document_title(item: &filmcraft_project::ProjectItem) -> Result<Option<String>> {
+    let meta: Value = serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(CMD, "editorial metadata missing"))?)
+        .map_err(|e| bad(CMD, e.to_string()))?;
+    if !meta["fields"].as_array().is_some_and(|v| v.iter().any(|v| v == "name")) {
+        return Ok(None);
+    }
+    let Some(record) = item.metadata.get(crate::poema_sequences::RECORD_KEY) else {
+        return Ok(Some(item.name.clone()));
+    };
+    let record: Value = serde_json::from_str(record).map_err(|e| bad(CMD, e.to_string()))?;
+    record["document_title"].as_str().map(|v| Some(v.to_owned())).ok_or_else(|| bad(CMD, "native document title missing"))
+}
+fn same_cut(a: &filmcraft_project::ProjectItem, b: &filmcraft_project::ProjectItem) -> Result<bool> {
+    Ok(a.kind == b.kind && a.metadata.get(crate::poema_metadata::KEY) == b.metadata.get(crate::poema_metadata::KEY) && document_title(a)? == document_title(b)?)
+}
+fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
+    const SELECT: &str = "agent.selectVersion";
+    crate::agent_bridge::guard(s, p, SELECT)?;
+    let r: SelectVersion = serde_json::from_value(p.clone()).map_err(|e| bad(SELECT, e.to_string()))?;
+    let _ = &r.token;
+    if restore != r.stamp.is_some() {
+        return Err(bad(SELECT, "restore requires its bounded human audit stamp; checkout never accepts a stamp"));
+    }
+    let id = ItemId(r.sequence);
+    let a = required(&s.project, id)?;
+    let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(SELECT, e))?;
+    let target = archived(s, &VersionRead { sequence: r.sequence, version: r.version })?;
+    let current = s.project.item(id).ok_or_else(|| bad(SELECT, "current sequence missing"))?;
+    if current.metadata.get(HELD).is_some_and(|v| v != "null") && pending(&s.project, id)?.version == r.version {
+        return Err(bad(SELECT, "held proposal requires approve/discard; historical selection refused"));
+    }
+    let standing = archived(s, &VersionRead { sequence: r.sequence, version: a.version })?;
+    let standing_item = standing.snapshot.item(standing.native_sequence).ok_or_else(|| bad(SELECT, "standing native sequence missing"))?;
+    if !same_cut(current, standing_item)? {
+        return Err(bad(SELECT, "current native cut has unarchived edits; checkpoint proof required before historical selection"));
+    }
+    if media_context(&s.project)? != media_context(&target.snapshot)? {
+        return Err(bad(SELECT, "historical media/settings context changed; refusing instead of replacing current sources"));
+    }
+    let selected = target.snapshot.item(target.native_sequence).ok_or_else(|| bad(SELECT, "archived native sequence missing"))?;
+    if let ItemKind::Sequence(q) = &selected.kind
+        && q.video_tracks.iter().chain(&q.audio_tracks).flat_map(|t| &t.items).any(|c| target.snapshot.sequence(c.item).is_some())
+    {
+        return Err(bad(SELECT, "historical nested-sequence dependencies need their own restoration proof"));
+    }
+    let mut live = (*s.project).clone();
+    if let Some(seed) = &r.catalog {
+        if current.metadata.contains_key(crate::poema_sequences::RECORD_KEY) {
+            return Err(bad(SELECT, "current native catalog is already initialized"));
+        }
+        let mut staged = Session::new(s.services.clone());
+        staged.project = s.project.clone();
+        staged.state = s.state.clone();
+        let mut params = json!({"sequence":id.0,"projectId":a.project,"sequenceId":a.alias,"name":seed.name,"props":seed.props});
+        if let Some(title) = document_title(current)? {
+            params["documentTitle"] = json!(title);
+        }
+        crate::poema_sequences::record(&mut staged, &params)?;
+        live = (*staged.project).clone();
+    }
+    if !restore && same_cut(current, selected)? {
+        return Ok(json!({"protocol":1,"version":r.version,"changed":false,"revision":s.revision}));
+    }
+    if !current.metadata.contains_key(crate::poema_sequences::RECORD_KEY) && r.catalog.is_none() && document_title(current)? != document_title(selected)? {
+        return Err(bad(SELECT, "historical document-title change needs native catalog initialization"));
+    }
+    let destination = live.item_mut(id).ok_or_else(|| bad(SELECT, "sequence missing"))?;
+    destination.kind = selected.kind.clone();
+    let mut meta: Value =
+        serde_json::from_str(selected.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(SELECT, "archived editorial metadata missing"))?)
+            .map_err(|e| bad(SELECT, e.to_string()))?;
+    if !meta["root"].is_object()
+        || !meta["fields"].is_array()
+        || meta["root"]["version"].as_u64() != Some(r.version)
+        || meta["project_id"].as_str() != Some(a.project.as_str())
+        || meta["sequence_id"].as_str() != Some(a.alias.as_str())
+    {
+        return Err(bad(SELECT, "archived editorial identity/version is inconsistent"));
+    }
+    let version = if let Some(stamp) = r.stamp {
+        if stamp.created.is_empty()
+            || stamp.created.len() > 128
+            || stamp.created.chars().any(char::is_control)
+            || !stamp.diff.is_object()
+            || stamp.diff["author"] != "human"
+            || stamp.diff["restored_from"].as_u64() != Some(r.version)
+            || crate::native_document::bounded_json(&stamp.diff)?.len() > 32768
+        {
+            return Err(bad(SELECT, "restore audit must name its original version and human author within the metadata bound"));
+        }
+        let next = s.sequence_history.next_version(&key, a.version).map_err(|e| bad(SELECT, e))?;
+        meta["root"]["version"] = json!(next);
+        meta["root"]["created"] = json!(stamp.created);
+        meta["root"]["author"] = json!("human");
+        meta["root"]["diff"] = stamp.diff;
+        let fields = meta["fields"].as_array_mut().ok_or_else(|| bad(SELECT, "editorial fields missing"))?;
+        for field in ["version", "created", "author", "diff"] {
+            if !fields.iter().any(|v| v == field) {
+                fields.push(json!(field));
+            }
+        }
+        next
+    } else {
+        r.version
+    };
+    destination.metadata.insert(
+        crate::poema_metadata::KEY.into(),
+        if restore {
+            serde_json::to_string(&meta).map_err(|e| bad(SELECT, e.to_string()))?
+        } else {
+            selected.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(SELECT, "archived editorial metadata missing"))?.clone()
+        },
+    );
+    // Name/bin/style are current catalog state, while an optional document title
+    // belongs to the archived timeline. Keep pending pointers exactly as live.
+    if let Some(text) = destination.metadata.get(crate::poema_sequences::RECORD_KEY) {
+        let mut record: Value = serde_json::from_str(text).map_err(|e| bad(SELECT, e.to_string()))?;
+        let title = document_title(selected)?.map(Value::String);
+        let map = record.as_object_mut().ok_or_else(|| bad(SELECT, "sequence record missing"))?;
+        map.remove("document_title");
+        if let Some(title) = title {
+            map.insert("document_title".into(), title);
+        }
+        destination.metadata.insert(crate::poema_sequences::RECORD_KEY.into(), serde_json::to_string(&record).map_err(|e| bad(SELECT, e.to_string()))?);
+    }
+    for item in live.sequences() {
+        if let ItemKind::Sequence(q) = &item.kind {
+            q.check().map_err(|e| bad(SELECT, e))?;
+        }
+    }
+    if live == *s.project {
+        return Ok(json!({"protocol":1,"version":version,"changed":false,"revision":s.revision}));
+    }
+    let history = if restore { captured(s, &Arc::new(live.clone()))? } else { s.sequence_history.clone() };
+    preflight(&live, &history)?;
+    let result = crate::agent_bridge::commit_archived(
+        s,
+        p,
+        if restore { "Restore native version" } else { "Checkout native version" },
+        Arc::new(live),
+        s.state.clone(),
+        vec![],
+    )?;
+    s.sequence_history = history;
+    s.fix_state();
+    Ok(json!({"protocol":1,"version":version,"changed":true,"native":result}))
+}
+pub(crate) fn checkout(s: &mut Session, p: &Value) -> Result<Value> {
+    select_version(s, p, false)
+}
+pub(crate) fn restore(s: &mut Session, p: &Value) -> Result<Value> {
+    select_version(s, p, true)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VersionRender {

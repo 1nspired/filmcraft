@@ -373,3 +373,182 @@ fn ordinary_native_labels_keep_their_existing_undo_behavior_before_proposal_use(
     decision(&mut s, "agent.discardHeld");
     assert_eq!(hold(&mut s)["version"], 3);
 }
+
+fn select_native_version(s: &mut Session, sequence: filmcraft_project::ItemId, version: u64, restore: bool) -> Value {
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let mut params = json!({"token":read["token"],"sequence":sequence.0,"version":version});
+    if restore {
+        params["stamp"] = json!({"created":"2026-11-30T16:00:00.000Z","diff":{"author":"human","restored_from":version}});
+    }
+    s.execute(if restore { "agent.restoreVersion" } else { "agent.checkoutVersion" }, params).unwrap()
+}
+#[test]
+fn historical_checkout_restore_use_exact_native_graphs_and_never_reuse_a_version_after_undo() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let current = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    assert_eq!(select_native_version(&mut s, id, 2, false)["changed"], false);
+    assert_eq!(s.project, current);
+    assert_eq!(s.history.undo.len(), depth);
+    let first = history.versions["p_versions|q_original"][&1].snapshot.sequence(id).unwrap().clone();
+    let second = history.versions["p_versions|q_original"][&2].snapshot.sequence(id).unwrap().clone();
+    let result = select_native_version(&mut s, id, 1, false);
+    assert_eq!(result["version"], 1);
+    assert_eq!(*s.active_sequence().unwrap(), first);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(s.sequence_history, history);
+    let checked = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, current);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, checked);
+    let restored = select_native_version(&mut s, id, 2, true);
+    assert_eq!(restored["version"], 3);
+    assert_eq!(*s.active_sequence().unwrap(), second);
+    let saved = s.sequence_history.clone();
+    assert_eq!(saved.versions["p_versions|q_original"].keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(saved.versions["p_versions|q_original"][&1], history.versions["p_versions|q_original"][&1]);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&saved), false).unwrap();
+    let decoded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(decoded.project, *s.project);
+    assert_eq!(decoded.history, *saved);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, checked);
+    assert_eq!(s.sequence_history, saved);
+    assert_eq!(select_native_version(&mut s, id, 2, true)["version"], 4);
+    assert!(s.sequence_history.versions["p_versions|q_original"].contains_key(&3));
+}
+#[test]
+fn historical_commands_refuse_held_unknown_stale_and_replacement_or_bad_stamps_without_prefix() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let cases = [
+        ("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":2})),
+        (
+            "agent.restoreVersion",
+            json!({"token":read["token"],"sequence":id.0,"version":2,"stamp":{"created":"now","diff":{"author":"human","restored_from":2}}}),
+        ),
+        ("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":999})),
+        ("agent.checkoutVersion", json!({"token":"not-a-read-ticket","sequence":id.0,"version":1})),
+        ("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":1,"project":{}})),
+        ("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"now","diff":{}}})),
+        ("agent.restoreVersion", json!({"token":read["token"],"sequence":id.0,"version":1})),
+        (
+            "agent.restoreVersion",
+            json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"now","diff":{"author":"agent","restored_from":1}}}),
+        ),
+        (
+            "agent.restoreVersion",
+            json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"now","diff":{"author":"human","restored_from":0}}}),
+        ),
+        (
+            "agent.restoreVersion",
+            json!({"token":read["token"],"sequence":id.0,"version":1,"stamp":{"created":"now","diff":{"author":"human","restored_from":1,"large":"x".repeat(33000)}}}),
+        ),
+    ];
+    for (command, params) in cases {
+        assert!(s.execute(command, params).is_err(), "{command}");
+        assert_eq!(s.project, project);
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+}
+#[test]
+fn historical_commands_refuse_unarchived_native_edits_and_divergent_media_context_without_prefix() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1})).unwrap();
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let error = s.execute("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":1})).unwrap_err();
+    assert!(error.to_string().contains("unarchived"));
+    assert_eq!(s.project, project);
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+    s.execute("edit.undo", json!({})).unwrap();
+    let mut changed = (*s.project).clone();
+    let media = changed.items.values_mut().find(|item| !matches!(item.kind, filmcraft_project::ItemKind::Sequence(_))).unwrap();
+    media.name.push_str(" changed context");
+    s.project = Arc::new(changed);
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let error = s.execute("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":1})).unwrap_err();
+    assert!(error.to_string().contains("context changed"));
+    assert_eq!(s.project, project);
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+}
+#[test]
+fn historical_restore_preserves_live_catalog_foreground_and_pending_while_restoring_old_document_title() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    let old_title = s.project.item(id).unwrap().name.clone();
+    let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["fields"].as_array_mut().unwrap().push(json!("name"));
+    s.execute("poema.setSequenceMetadata", json!({"metadata":meta})).unwrap();
+    hold(&mut s);
+    s.execute("poema.setSequenceRecord",json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","name":"Current display name","documentTitle":old_title,"props":{"bin":"own_current_bin","style":{"own":true}}})).unwrap();
+    let added = s.execute("poema.createSequence", json!({"name":"Untouched foreground","frame":{"width":96,"height":64,"rate":{"num":24,"den":1}}})).unwrap();
+    let other = filmcraft_project::ItemId(added["sequence"].as_u64().unwrap());
+    s.execute("sequence.open", json!({"item":other.0})).unwrap();
+    let foreground = s.project.item(other).unwrap().clone();
+    let pending = s.project.item(id).unwrap().metadata[poema_versions::HELD].clone();
+    let result = select_native_version(&mut s, id, 1, true);
+    assert_eq!(result["version"], 3);
+    assert_eq!(s.state.active_sequence, Some(other));
+    assert_eq!(s.project.item(other).unwrap(), &foreground);
+    let item = s.project.item(id).unwrap();
+    assert_eq!(item.name, "Current display name");
+    assert_eq!(item.metadata[poema_versions::HELD], pending);
+    let record: Value = serde_json::from_str(&item.metadata[crate::poema_sequences::RECORD_KEY]).unwrap();
+    assert_eq!(record["props"]["bin"], "own_current_bin");
+    assert_eq!(record["props"]["style"], json!({"own":true}));
+    assert_eq!(record["document_title"], old_title);
+    let read = s.execute("agent.document", json!({})).unwrap();
+    assert!(s.execute("agent.checkoutVersion", json!({"token":read["token"],"sequence":id.0,"version":2})).is_err());
+}
+
+#[test]
+fn historical_selection_initializes_imported_catalog_inside_the_same_checked_publication() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let old = s.project.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let result=s.execute("agent.checkoutVersion",json!({"token":read["token"],"sequence":id.0,"version":1,"catalog":{"name":"Preserved logical catalog","props":{"bin":"own_bin","created":"2026-11-30T00:00:00Z"}}})).unwrap();
+    assert_eq!(result["version"], 1);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(s.project.item(id).unwrap().name, "Preserved logical catalog");
+    let record: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_sequences::RECORD_KEY]).unwrap();
+    assert_eq!(record["props"]["bin"], "own_bin");
+    assert!(!s.sequence_history.versions["p_versions|q_original"][&1].snapshot.item(id).unwrap().metadata.contains_key(crate::poema_sequences::RECORD_KEY));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, old);
+    let read = s.execute("agent.document", json!({})).unwrap();
+    assert!(
+        s.execute(
+            "agent.checkoutVersion",
+            json!({"token":read["token"],"sequence":id.0,"version":1,"catalog":{"name":"Bad replacement","props":{"clips":[]}}})
+        )
+        .is_err()
+    );
+    assert_eq!(s.project, old);
+}
