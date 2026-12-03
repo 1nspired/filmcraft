@@ -33,11 +33,17 @@ fn phase_tone(sample: i64, channel: usize) -> f32 {
     if channel == 0 { value } else { value * 0.5 }
 }
 
-fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool) -> Rig {
+fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool, source_channel: u16) -> Rig {
     let mut rig = Rig::new(&[phase_tone]);
     let sequence = rig.p.sequence_mut(rig.seq).unwrap();
     sequence.settings.frame_rate = rate;
-    let clip = &mut sequence.audio_tracks[0].items[0];
+    let track = &mut sequence.audio_tracks[0];
+    // Isolate source timing from the existing centre-panner rounding: audition
+    // each source channel at unity through the ordinary hard-left balance path.
+    track.pan = -100.0;
+    let clip = &mut track.items[0];
+    clip.effect_mut("panner").unwrap().enabled = false;
+    clip.source_channels = vec![source_channel, source_channel];
     clip.source_in = rate.tick_of(source_frame);
     clip.duration = rate.tick_of(90);
     if poema {
@@ -56,20 +62,30 @@ fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool) -> Rig {
 fn ordinary_ntsc_odd_frame_slips_keep_upstream_floor_pcm() {
     for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
         for source_frame in [1, 3, 7] {
-            let rig = phase_rig(rate, source_frame, false);
-            assert!(rig.p.sequence(rig.seq).unwrap().audio_tracks[0].items[0].identity.is_none());
             // Independent frame/sample arithmetic, without the renderer's tick
             // conversion or source-clock helper. Each odd slip is off the PCM grid.
             let numerator = source_frame * SR * i64::from(rate.den);
             let denominator = i64::from(rate.num);
             assert_ne!(numerator % denominator, 0);
             let first = numerator / denominator;
-            for start in [0, 101, 480] {
-                let rendered = rig.mix(start, 257);
-                for (channel, samples) in rendered.iter().enumerate() {
-                    let expected: Vec<u8> = (0..257).flat_map(|i| phase_tone(first + start + i, channel).to_le_bytes()).collect();
-                    let actual: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    assert_eq!(actual, expected, "ordinary {rate:?}, slip {source_frame}, start {start}, channel {channel}: upstream floor PCM");
+            for source_channel in 0..2 {
+                let rig = phase_rig(rate, source_frame, false, source_channel);
+                assert!(rig.p.sequence(rig.seq).unwrap().audio_tracks[0].items[0].identity.is_none());
+                for start in [0, 101, 480] {
+                    let rendered = rig.mix(start, 257);
+                    for (channel, samples) in rendered.iter().enumerate() {
+                        let expected: Vec<u8> = (0..257)
+                            .flat_map(|i| {
+                                let value = if channel == 0 { phase_tone(first + start + i, usize::from(source_channel)) } else { 0.0 };
+                                value.to_le_bytes()
+                            })
+                            .collect();
+                        let actual: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+                        assert_eq!(
+                            actual, expected,
+                            "ordinary {rate:?}, slip {source_frame}, source {source_channel}, start {start}, channel {channel}: upstream floor PCM"
+                        );
+                    }
                 }
             }
         }
@@ -80,19 +96,26 @@ fn ordinary_ntsc_odd_frame_slips_keep_upstream_floor_pcm() {
 fn poema_ntsc_odd_frame_slips_keep_fractional_pcm() {
     for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
         for source_frame in [1, 3, 7] {
-            let rig = phase_rig(rate, source_frame, true);
-            for start in [0, 101, 480] {
-                let rendered = rig.mix(start, 257);
-                for (channel, samples) in rendered.iter().enumerate() {
-                    for (i, actual) in samples.iter().enumerate() {
-                        let denominator = i64::from(rate.num);
-                        let numerator = source_frame * SR * i64::from(rate.den) + (start + i as i64) * denominator;
-                        let index = numerator / denominator;
-                        let fraction = ((numerator % denominator) as f64 / denominator as f64) as f32;
-                        let a = phase_tone(index, channel);
-                        let b = phase_tone(index + 1, channel);
-                        let expected = a + (b - a) * fraction;
-                        assert_eq!(actual.to_bits(), expected.to_bits(), "Poema {rate:?}, slip {source_frame}, sample {}, channel {channel}", start + i as i64);
+            for source_channel in 0..2 {
+                let rig = phase_rig(rate, source_frame, true, source_channel);
+                for start in [0, 101, 480] {
+                    let rendered = rig.mix(start, 257);
+                    for (channel, samples) in rendered.iter().enumerate() {
+                        for (i, actual) in samples.iter().enumerate() {
+                            let denominator = i64::from(rate.num);
+                            let numerator = source_frame * SR * i64::from(rate.den) + (start + i as i64) * denominator;
+                            let index = numerator / denominator;
+                            let fraction = ((numerator % denominator) as f64 / denominator as f64) as f32;
+                            let a = phase_tone(index, usize::from(source_channel));
+                            let b = phase_tone(index + 1, usize::from(source_channel));
+                            let expected = if channel == 0 { a + (b - a) * fraction } else { 0.0 };
+                            assert_eq!(
+                                actual.to_bits(),
+                                expected.to_bits(),
+                                "Poema {rate:?}, slip {source_frame}, source {source_channel}, sample {}, channel {channel}",
+                                start + i as i64
+                            );
+                        }
                     }
                 }
             }
