@@ -189,6 +189,7 @@ fn allowed(id: &str) -> bool {
             | "poema.replaceCaptions"
             | "poema.editChapterMarker"
             | "poema.insertAudioTake"
+            | "poema.calibrateAudioTake"
             | "poema.insertComponents"
             | "poema.setSyncOffset"
             | "poema.reframePicture"
@@ -494,6 +495,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
         spec("poema.editChapterMarker", "Edit chapter marker", crate::poema_chapters::edit, true),
         spec("poema.insertAudioTake", "Restore recorder take", crate::poema_audio_take::insert, true),
+        spec("poema.calibrateAudioTake", "Calibrate recorder take", crate::poema_audio_take::calibrate, true),
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
