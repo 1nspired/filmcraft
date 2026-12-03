@@ -30,6 +30,7 @@ struct Prepared {
     changed: bool,
     history: Option<Arc<SequenceHistory>>,
     history_basis: Weak<SequenceHistory>,
+    media: Option<Arc<crate::MediaPool>>,
 }
 #[derive(Default)]
 pub(crate) struct PreviewState {
@@ -157,6 +158,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
             changed,
             history,
             history_basis: Arc::downgrade(&s.sequence_history),
+            media: project_scope.then(|| staged.media.clone()),
         },
     );
     Ok(reply)
@@ -187,7 +189,7 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
         let id = parent.as_str().ok_or_else(|| bad(CMD, "draft preview id must be a string"))?;
         let parent = s.agent_bridge.previews.pending.get(id).ok_or_else(|| bad(CMD, "draft preview expired, discarded or unknown"))?;
         if !parent.draft || parent.scope != Some(scope) || !current(parent, s) || parent.editor != editor {
-            return Err(bad(CMD, "draft scope, original project or editor state changed; no edit was published"));
+            return Err(bad(CMD, "draft scope, original project or editor state changed"));
         }
         let mut source = Session::new(s.services.clone());
         source.agent_bridge.staging = true;
@@ -225,6 +227,7 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
             changed,
             history: None,
             history_basis: Arc::downgrade(&s.sequence_history),
+            media: None,
         },
     );
     Ok(reply)
@@ -262,6 +265,12 @@ pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         agent_bridge::commit_prepared(s, p, &prepared.label, prepared.project, prepared.state, prepared.results)?
     };
+    // All fallible publication checks have succeeded. Adopt private imported
+    // sources and path permissions together with the accepted project; a
+    // rejected/discarded/expired stage drops its own decoder cache.
+    if let Some(media) = prepared.media {
+        s.media = media;
+    }
     result["changed"] = json!(true);
     Ok(result)
 }
