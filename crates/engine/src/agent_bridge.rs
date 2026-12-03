@@ -539,6 +539,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("agent.checkoutVersion", "Checkout immutable native version", crate::poema_versions::checkout, true),
         spec("agent.restoreVersion", "Restore immutable native version", crate::poema_versions::restore, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
+        spec("poema.checkVersionIdentity", "Check archived native identity namespace", crate::poema_versions::check_identity, false),
         spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
         spec("agent.renderCurrent", "Render guarded current native cut", crate::poema_render::render, false),
         spec("poema.importCaptions", "Import exact native caption items", crate::poema_captions::import, true),
