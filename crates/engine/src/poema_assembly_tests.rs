@@ -135,3 +135,59 @@ fn audit_refuses_unretained_or_foreign_versions_and_redirected_creation_without_
         assert_eq!(s.sequence_history, history);
     }
 }
+
+// Original @1nspired fixture: a song-prep cut activates only with its contents.
+#[test]
+fn active_creation_publishes_with_its_cut_and_undo_restores_the_previous_foreground() {
+    let (mut s, foreground, source) = fixture();
+    let (mut params, added) = request(&mut s, source);
+    params["creations"][0]["activate"] = json!(true);
+    let before = s.project.clone();
+    let state = crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap();
+    let depth = s.history.undo.len();
+    let preview = s.execute("agent.previewProject", params.clone()).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap(), state);
+    assert!(s.sequence_history.is_empty());
+    let committed = s.execute("agent.commitPreview", json!({"token":params["token"],"preview":preview["preview"]})).unwrap();
+    assert_eq!(s.state.active_sequence, Some(added));
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(s.project.sequence(added).unwrap().video_tracks[0].items.len(), 1);
+    for (id, item) in &before.items {
+        assert_eq!(s.project.items[id], *item);
+    }
+    let key = SequenceHistory::key("p_assembly", "q_assembly").unwrap();
+    assert!(s.sequence_history.versions[&key][&0].snapshot.sequence(added).unwrap().video_tracks[0].items.is_empty());
+    assert_eq!(s.sequence_history.versions[&key][&1].snapshot.sequence(added), s.project.sequence(added));
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+    assert_eq!(s.project, before);
+    assert_eq!(s.state.active_sequence, Some(foreground));
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    s.execute("agent.redo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+    // Ordinary native Redo restores the graph, preserving the valid editor tab.
+    assert_eq!(s.state.active_sequence, Some(foreground));
+    assert_eq!(s.project.sequence(added).unwrap().video_tracks[0].items.len(), 1);
+}
+#[test]
+fn active_creation_failure_and_stale_editor_leave_no_cut_or_foreground_prefix() {
+    let (mut s, _, source) = fixture();
+    let (mut params, _) = request(&mut s, source);
+    params["creations"][0]["activate"] = json!(true);
+    let before = s.project.clone();
+    let state = crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap();
+    let history = s.sequence_history.clone();
+    let mut bad = params.clone();
+    bad["scopes"][0]["operations"].as_array_mut().unwrap().push(json!({"command":"poema.patchClip","params":{"clip":u64::MAX,"enabled":false}}));
+    assert!(s.execute("agent.previewProject", bad).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap(), state);
+    assert_eq!(s.sequence_history, history);
+    let preview = s.execute("agent.previewProject", params.clone()).unwrap();
+    s.bump_view();
+    let editor = crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap();
+    assert!(s.execute("agent.commitPreview", json!({"token":params["token"],"preview":preview["preview"]})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap(), editor);
+    assert_eq!(s.sequence_history, history);
+}
