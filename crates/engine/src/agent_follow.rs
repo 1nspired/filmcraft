@@ -732,6 +732,7 @@ mod preview_media_tests {
         let mut args = request(&mut s, &path);
         args["scopes"] = json!([{"sequence":u64::MAX,"operations":[{"command":"timeline.trim","params":{"clip":1,"edge":"out","deltaFrames":-1}}]}]);
         assert!(s.execute(CMD, args).is_err());
+        assert!(files.opened.lock().unwrap().len() > 1, "the failure follows an actual streamed import");
         assert_eq!(files.retained_readers(), 0, "a rejected suffix must drop the staged streamed decoder");
         assert_eq!(s.media.follow(&path).unwrap(), policy);
         assert!(Arc::ptr_eq(&s.project, &project));
