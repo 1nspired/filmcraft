@@ -304,3 +304,15 @@ Its scoped commands, empty/populated version archives and foreground state
 publish together in one guarded commit and one Undo. Failure or an intervening
 editor action publishes neither an empty cut nor an activation prefix. This is
 an in-memory command option, not a new file field or extension version.
+
+### Saved-audio insertion clock
+
+`poema.insertComponents` accepts optional `recordEnd` only for explicit
+normal-speed audio-only placement. Source edges stay exact at saved-six
+precision. Record start and end independently use exact sequence frames or
+saved-six ticks; native duration is their difference, never rounded again.
+Source-span/record-duration discrepancy is bounded to two microseconds under
+the existing source-tail law. Mixed frame/saved-six edges can have a duration
+on neither grid; preserving both edges prevents new microsecond overlaps.
+The omitted option is unchanged. This is a command intent using existing
+native source offsets, not a new file field or schema/extension version.

@@ -526,3 +526,103 @@ fn scratch_mask_empty_overlap_and_locked_requests_leave_no_prefix() {
     assert!(s.execute("poema.isolateScratch", scratch_intent(audio, 1.0)).is_err());
     assert_eq!(s.project, before);
 }
+
+#[test]
+fn saved_audio_record_edges_keeps_source_edges_and_native_undo_instead_of_rounding_a_source_span() {
+    let (mut s, q, item) = fixture();
+    Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().settings.frame_rate = FrameRate::FPS_23_976;
+    let rate = s.project.sequence(q).unwrap().settings.frame_rate;
+    let input = Tick(125125 * 254016);
+    let output = Tick(4087417 * 254016);
+    let duration = rate.tick_of(95);
+    let params = json!({"item":item.0,"video":false,"audio":true,"audioTrack":s.project.sequence(q).unwrap().audio_tracks[0].id.0,"start":rate.tick_of(3).0.to_string(),"sourceIn":input.0.to_string(),"sourceOut":output.0.to_string()});
+    let before = s.project.clone();
+    let ordinary = s.execute("poema.insertComponents", params.clone()).unwrap();
+    assert_eq!(clip(&s, q, ordinary["audio"].as_u64().unwrap()).duration, output - input);
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let mut precise = params;
+    precise["recordEnd"] = json!((rate.tick_of(3) + duration).0.to_string());
+    let made = s.execute("poema.insertComponents", precise).unwrap();
+    let id = made["audio"].as_u64().unwrap();
+    let audio = clip(&s, q, id);
+    assert_eq!(audio.duration, duration);
+    assert_eq!(audio.start, rate.tick_of(3));
+    assert_eq!(audio.source_in, input);
+    assert_eq!(audio.source_out(), output);
+    assert_ne!(audio.duration, output - input);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.insertComponents");
+    assert!(events.try_recv().is_err());
+    let after = s.project.clone();
+    s.undo().unwrap();
+    assert_eq!(s.project, before);
+    s.redo().unwrap();
+    assert_eq!(s.project, after);
+    s.execute("poema.setAudioFades", json!({"clip":id,"fadeIn":0,"fadeOut":0})).unwrap();
+    assert_eq!(clip(&s, q, id).duration, duration);
+    assert_eq!(clip(&s, q, id).source_out(), output);
+}
+#[test]
+fn saved_audio_record_edges_refuses_foreign_modes_bad_clocks_and_large_residuals_without_prefix() {
+    let (mut s, q, item) = fixture();
+    let frame = s.project.sequence(q).unwrap().settings.frame_rate.tick_of(24);
+    let base = json!({"item":item.0,"video":false,"audio":true,"audioTrack":s.project.sequence(q).unwrap().audio_tracks[0].id.0,"start":"0","sourceIn":"0","sourceOut":frame.0.to_string(),"recordEnd":frame.0.to_string()});
+    let before = s.project.clone();
+    let state = crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    for (key, value) in [
+        ("recordEnd", json!("0")),
+        ("recordEnd", json!("01")),
+        ("recordEnd", json!((frame.0 + 508033).to_string())),
+        ("recordEnd", json!((frame.0 - 508033).to_string())),
+        ("start", json!("1")),
+        ("sourceIn", json!("1")),
+        ("video", json!(true)),
+        ("durationFrames", json!(24)),
+        ("clock", json!("0")),
+    ] {
+        let mut p = base.clone();
+        p[key] = value;
+        assert!(s.execute("poema.insertComponents", p).is_err(), "{key}");
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+        assert_eq!(crate::native_document::bounded_json(&(&s.state, &s.state.clipboard)).unwrap(), state);
+    }
+}
+
+#[test]
+fn saved_audio_mixed_record_edges_derive_duration_without_rounding_it_or_overlapping_the_next_bed() {
+    let (mut s, q, item) = fixture();
+    Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().settings.frame_rate = FrameRate::FPS_59_94;
+    let rate = s.project.sequence(q).unwrap().settings.frame_rate;
+    let start = Tick(7909900 * 254016);
+    let end = rate.tick_of(713);
+    let source_out = Tick(3985317 * 254016);
+    let params = json!({"item":item.0,"video":false,"audio":true,"audioTrack":s.project.sequence(q).unwrap().audio_tracks[0].id.0,"start":start.0.to_string(),"sourceIn":"0","sourceOut":source_out.0.to_string(),"recordEnd":end.0.to_string()});
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let made = s.execute("poema.insertComponents", params).unwrap();
+    let id = made["audio"].as_u64().unwrap();
+    let c = clip(&s, q, id);
+    assert_eq!(c.start, start);
+    assert_eq!(c.end(), end);
+    assert_eq!(c.duration, end - start);
+    assert_eq!(c.source_out(), source_out);
+    assert_ne!(c.duration.0 % 254016, 0);
+    assert_ne!(c.duration.0 % rate.frame_duration().0, 0);
+    s.execute("poema.setAudioFades", json!({"clip":id,"fadeIn":0,"fadeOut":0})).unwrap();
+    assert_eq!(clip(&s, q, id).end(), end);
+    assert_eq!(clip(&s, q, id).source_out(), source_out);
+    let second=s.execute("poema.insertComponents",json!({"item":item.0,"video":false,"audio":true,"audioTrack":s.project.sequence(q).unwrap().audio_tracks[0].id.0,"start":end.0.to_string(),"sourceIn":"0","sourceOut":rate.tick_of(240).0.to_string(),"recordEnd":(end+rate.tick_of(240)).0.to_string()})).unwrap();
+    assert_eq!(clip(&s, q, second["audio"].as_u64().unwrap()).start, clip(&s, q, id).end());
+    s.active_sequence().unwrap().check().unwrap();
+    while s.history.undo.len() > depth {
+        s.undo().unwrap();
+    }
+    assert_eq!(s.project, before);
+}
