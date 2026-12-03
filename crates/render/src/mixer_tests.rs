@@ -26,6 +26,80 @@ fn close(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
 
+// Generated here: a four-sample 12 kHz cycle at 48 kHz, with a quieter right
+// channel. No external recording or fixture asset is used.
+fn phase_tone(sample: i64, channel: usize) -> f32 {
+    let value = [0.0, 0.5, 0.0, -0.5][sample.rem_euclid(4) as usize];
+    if channel == 0 { value } else { value * 0.5 }
+}
+
+fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool) -> Rig {
+    let mut rig = Rig::new(&[phase_tone]);
+    let sequence = rig.p.sequence_mut(rig.seq).unwrap();
+    sequence.settings.frame_rate = rate;
+    let clip = &mut sequence.audio_tracks[0].items[0];
+    clip.source_in = rate.tick_of(source_frame);
+    clip.duration = rate.tick_of(90);
+    if poema {
+        // ClipIdentity is fork-only provenance in the mandatory Poema extension.
+        clip.identity = Some(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "id": "phase_clip", "annotations": {"poema.editorial.v1": "{\"fields\":[],\"props\":{}}"}
+            }))
+            .unwrap(),
+        ));
+    }
+    rig
+}
+
+#[test]
+fn ordinary_ntsc_odd_frame_slips_keep_upstream_floor_pcm() {
+    for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
+        for source_frame in [1, 3, 7] {
+            let rig = phase_rig(rate, source_frame, false);
+            assert!(rig.p.sequence(rig.seq).unwrap().audio_tracks[0].items[0].identity.is_none());
+            // Independent frame/sample arithmetic, without the renderer's tick
+            // conversion or source-clock helper. Each odd slip is off the PCM grid.
+            let numerator = source_frame * SR * i64::from(rate.den);
+            let denominator = i64::from(rate.num);
+            assert_ne!(numerator % denominator, 0);
+            let first = numerator / denominator;
+            for start in [0, 101, 480] {
+                let rendered = rig.mix(start, 257);
+                for (channel, samples) in rendered.iter().enumerate() {
+                    let expected: Vec<u8> = (0..257).flat_map(|i| phase_tone(first + start + i, channel).to_le_bytes()).collect();
+                    let actual: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    assert_eq!(actual, expected, "ordinary {rate:?}, slip {source_frame}, start {start}, channel {channel}: upstream floor PCM");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn poema_ntsc_odd_frame_slips_keep_fractional_pcm() {
+    for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
+        for source_frame in [1, 3, 7] {
+            let rig = phase_rig(rate, source_frame, true);
+            for start in [0, 101, 480] {
+                let rendered = rig.mix(start, 257);
+                for (channel, samples) in rendered.iter().enumerate() {
+                    for (i, actual) in samples.iter().enumerate() {
+                        let denominator = i64::from(rate.num);
+                        let numerator = source_frame * SR * i64::from(rate.den) + (start + i as i64) * denominator;
+                        let index = numerator / denominator;
+                        let fraction = ((numerator % denominator) as f64 / denominator as f64) as f32;
+                        let a = phase_tone(index, channel);
+                        let b = phase_tone(index + 1, channel);
+                        let expected = a + (b - a) * fraction;
+                        assert_eq!(actual.to_bits(), expected.to_bits(), "Poema {rate:?}, slip {source_frame}, sample {}, channel {channel}", start + i as i64);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The renderer must request the stream selected by each clip, rather than reading stream zero
 /// twice when a container item has clips on two audio tracks.
 #[test]
