@@ -30,6 +30,7 @@ struct Prepared {
     changed: bool,
     history: Option<Arc<SequenceHistory>>,
     history_basis: Weak<SequenceHistory>,
+    restore_version: Option<u64>,
     media: Option<Arc<crate::MediaPool>>,
 }
 #[derive(Default)]
@@ -52,7 +53,7 @@ fn current(p: &Prepared, s: &Session) -> bool {
     p.created.elapsed() < p.lifetime
         && p.revision == s.revision
         && p.sequence == s.state.active_sequence
-        && (p.history.is_none() || p.history_basis.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &s.sequence_history)))
+        && ((p.history.is_none() && p.restore_version.is_none()) || p.history_basis.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &s.sequence_history)))
         && p.basis.upgrade().is_some_and(|project| Arc::ptr_eq(&project, &s.project))
 }
 pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -123,6 +124,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
             changed,
             history,
             history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version: None,
             media: project_scope.then(|| staged.media.clone()),
         },
     );
@@ -150,12 +152,14 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "eight previews pending; discard an unused preview"));
     }
     let editor = editor_basis(s)?;
+    let mut restore_version = None;
     let (mut staged, results, label) = if let Some(parent) = p.get("basePreview") {
         let id = parent.as_str().ok_or_else(|| bad(CMD, "draft preview id must be a string"))?;
         let parent = s.agent_bridge.previews.pending.get(id).ok_or_else(|| bad(CMD, "draft preview expired, discarded or unknown"))?;
         if !parent.draft || parent.scope != Some(scope) || !current(parent, s) || parent.editor != editor {
             return Err(bad(CMD, "draft scope, original project or editor state changed"));
         }
+        restore_version = parent.restore_version;
         let mut source = Session::new(s.services.clone());
         source.agent_bridge.staging = true;
         source.project = parent.project.clone();
@@ -192,10 +196,93 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
             changed,
             history: None,
             history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version,
             media: None,
         },
     );
     Ok(reply)
+}
+/// Begin a private restore from the Session's immutable version archive. Its
+/// id is not a cut writer: commit requires the final append-only agent stamp.
+pub(crate) fn preview_version_draft(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "agent.previewVersionDraft";
+    agent_bridge::guard(s, p, CMD)?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "sequence" | "version"))) {
+        return Err(bad(CMD, "only original ticket, sequence and archived version are accepted"));
+    }
+    let scope = p["sequence"].as_u64().map(ItemId).ok_or_else(|| bad(CMD, "need exact sequence address"))?;
+    let version = p["version"].as_u64().ok_or_else(|| bad(CMD, "need exact archived version"))?;
+    let project = s.project.clone();
+    let revision = s.revision;
+    let sequence = s.state.active_sequence;
+    s.agent_bridge.previews.pending.retain(|_, draft| current_parts(draft, &project, revision, sequence));
+    if s.agent_bridge.previews.pending.len() >= MAX_PREVIEWS {
+        return Err(bad(CMD, "eight previews pending; discard an unused preview"));
+    }
+    let editor = editor_basis(s)?;
+    let mut staged = crate::poema_versions::draft_source(s, scope, version)?;
+    let changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?;
+    let document = native_document::read(&mut staged, &Value::Null)?;
+    let store = &mut s.agent_bridge.previews;
+    store.serial = store.serial.checked_add(1).ok_or_else(|| bad(CMD, "preview counter exhausted"))?;
+    let id = format!("preview-{}-{}", s.agent_bridge.owner, store.serial);
+    let reply = json!({"protocol":1,"preview":id,"expiresInMs":3600000,"document":document,"changed":changed,"results":[]});
+    native_document::bounded_json(&reply)?;
+    store.pending.insert(
+        id,
+        Prepared {
+            basis: Arc::downgrade(&project),
+            revision,
+            sequence,
+            scope: Some(scope),
+            editor,
+            created: Instant::now(),
+            lifetime: DRAFT_LIFETIME,
+            draft: true,
+            project: staged.project,
+            state: staged.state,
+            results: vec![],
+            label: "Poema historical draft".into(),
+            changed,
+            history: None,
+            history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version: Some(version),
+            media: None,
+        },
+    );
+    Ok(reply)
+}
+fn current_parts(p: &Prepared, project: &Arc<Project>, revision: u64, sequence: Option<ItemId>) -> bool {
+    p.created.elapsed() < p.lifetime && p.revision == revision && p.sequence == sequence && p.basis.upgrade().is_some_and(|basis| Arc::ptr_eq(&basis, project))
+}
+fn checked_restore_stamp(s: &Session, p: &Prepared) -> Result<()> {
+    let Some(version) = p.restore_version else { return Ok(()) };
+    let scope = p.scope.ok_or_else(|| bad("agent.commitPreview", "historical draft scope missing"))?;
+    let root = crate::poema_versions::address(&s.project, scope)?.ok_or_else(|| bad("agent.commitPreview", "current version missing"))?;
+    let item = p.project.item(scope).ok_or_else(|| bad("agent.commitPreview", "historical sequence missing"))?;
+    let meta: Value =
+        serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad("agent.commitPreview", "historical metadata missing"))?)
+            .map_err(|e| bad("agent.commitPreview", e.to_string()))?;
+    let reason = meta["root"]["diff"]["restore_reason"].as_str();
+    let candidate = crate::poema_versions::address(&p.project, scope)?.ok_or_else(|| bad("agent.commitPreview", "restored version missing"))?;
+    let created = meta["root"]["created"].as_str();
+
+    if candidate.project != root.project
+        || candidate.alias != root.alias
+        || !created.is_some_and(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+        || !meta["fields"]
+            .as_array()
+            .is_some_and(|fields| ["version", "created", "author", "diff", "restored_from"].iter().all(|key| fields.iter().any(|v| v.as_str() == Some(*key))))
+        || meta["root"]["version"].as_u64().is_none_or(|v| v <= root.version)
+        || meta["root"]["author"] != "agent"
+        || meta["root"]["diff"]["author"] != "agent"
+        || meta["root"]["restored_from"].as_u64() != Some(version)
+        || meta["root"]["diff"]["restored_from"].as_u64() != Some(version)
+        || !reason.is_some_and(|r| !r.trim().is_empty() && r.len() <= 4096)
+    {
+        return Err(bad("agent.commitPreview", "historical draft needs its final new-version agent stamp and editor-grounded restore reason"));
+    }
+    Ok(())
 }
 pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.commitPreview")?;
@@ -208,6 +295,7 @@ pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     if !current(prepared, s) || prepared.editor != editor_basis(s)? {
         return Err(bad("agent.commitPreview", "preview expired or project/editor state changed; prepare again"));
     }
+    checked_restore_stamp(s, prepared)?;
     let prepared = s.agent_bridge.previews.pending.remove(id).ok_or_else(|| bad("agent.commitPreview", "preview no longer available"))?;
     if !prepared.changed {
         return Ok(json!({"changed":false,"revision":s.revision,"results":prepared.results}));

@@ -729,3 +729,173 @@ fn historical_introduced_identity_collision_is_inspected_and_refused_before_any_
         assert_eq!(s.revision, revision);
     }
 }
+
+// Original @1nspired private-history draft fixtures: only the engine reads the
+// immutable archive. Independent expectations use the original saved graph.
+#[test]
+fn private_historical_draft_has_no_live_prefix_and_one_final_stamped_undo() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    // Own plain fixture: a picture-only gesture has no implicit linked trim or
+    // transition cleanup. Those existing edit laws are not this restore oracle.
+    s.state.linked_selection = false;
+    let q = match &mut Arc::make_mut(&mut s.project).item_mut(id).unwrap().kind {
+        filmcraft_project::ItemKind::Sequence(q) => Arc::make_mut(q),
+        _ => panic!("own fixture sequence"),
+    };
+    for track in q.video_tracks.iter_mut().chain(&mut q.audio_tracks) {
+        track.transitions.clear();
+        for clip in &mut track.items {
+            clip.link = None;
+        }
+    }
+
+    let original = s.project.clone();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let editor = crate::native_document::bounded_json(&s.state).unwrap();
+    let depth = s.history.undo.len();
+    let rev = s.revision;
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let request = json!({"token":read["token"],"sequence":id.0,"version":1});
+    let draft = s.execute("agent.previewVersionDraft", request).unwrap();
+    let mut expected = (*before).clone();
+    let saved = original.item(id).unwrap();
+    let target = expected.item_mut(id).unwrap();
+    target.kind = saved.kind.clone();
+    target.metadata.insert(crate::poema_metadata::KEY.into(), saved.metadata[crate::poema_metadata::KEY].clone());
+    let mut independent = Session { project: Arc::new(expected), ..Default::default() };
+    let document = crate::native_document::read(&mut independent, &Value::Null).unwrap();
+    assert_eq!(draft["document"]["project"], document["project"]);
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.revision, rev);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), editor);
+    assert!(events.try_recv().is_err());
+    let direct = json!({"token":read["token"],"preview":draft["preview"]});
+    assert!(s.execute("agent.commitPreview", direct).unwrap_err().to_string().contains("final new-version agent stamp"));
+    let mut meta: Value = serde_json::from_str(&saved.metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"] = json!({"version":3,"created":"2026-12-02T00:00:00Z","author":"agent","restored_from":1,"diff":{"author":"agent","restored_from":1,"restore_reason":"The editor requested the first cut, then one frame shorter."}});
+    meta["fields"] = json!(["version", "created", "author", "restored_from", "diff"]);
+    let clip = original.sequence(id).unwrap().video_tracks[0].items[0].id;
+    let staged = s.execute("agent.previewDraft", json!({"token":read["token"],"sequence":id.0,"basePreview":draft["preview"],"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]})).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert!(events.try_recv().is_err());
+    let committed = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":staged["preview"]})).unwrap();
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "agent.commitPreview");
+    assert!(events.try_recv().is_err());
+    assert_eq!(s.execute("poema.versionInfo", json!({"sequence":id.0})).unwrap()["currentVersion"], 3);
+    let mut intended = original.sequence(id).unwrap().clone();
+    intended.video_tracks[0].items[0].duration -= intended.settings.frame_rate.frame_duration();
+    assert_eq!(*s.project.sequence(id).unwrap(), intended);
+    assert_eq!(s.sequence_history.versions["p_versions|q_original"][&1], history.versions["p_versions|q_original"][&1]);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    let reopened = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(reopened.project, *s.project);
+    assert_eq!(reopened.history, *s.sequence_history);
+    let read = s.execute("agent.snapshot", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), editor);
+    assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
+    assert!(events.try_recv().is_err());
+    assert!(s.sequence_history.versions["p_versions|q_original"].contains_key(&3));
+}
+#[test]
+fn private_history_draft_refuses_held_unknown_replacement_and_stale_without_changes() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    for request in [
+        json!({"token":read["token"],"sequence":id.0,"version":2}),
+        json!({"token":read["token"],"sequence":id.0,"version":999}),
+        json!({"token":read["token"],"sequence":id.0,"version":1,"project":{}}),
+        json!({"token":read["token"],"sequence":id.0,"version":1,"basePreview":"foreign"}),
+        json!({"token":"foreign","sequence":id.0,"version":1}),
+    ] {
+        assert!(s.execute("agent.previewVersionDraft", request).is_err());
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+    let preview = s.execute("agent.previewVersionDraft", json!({"token":read["token"],"sequence":id.0,"version":1})).unwrap();
+    s.state.selection.clear();
+    assert!(s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).is_err());
+    s.execute("agent.discardPreview", json!({"preview":preview["preview"]})).unwrap();
+    assert!(
+        s.execute("agent.previewDraft", json!({"token":read["token"],"sequence":id.0,"basePreview":preview["preview"],"operations":[{"command":"edit.undo"}]}))
+            .is_err()
+    );
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+}
+#[test]
+fn private_history_refuses_differing_sequence_annotations_instead_of_silent_state_loss() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    Arc::make_mut(&mut s.project).item_mut(id).unwrap().metadata.insert("own_unproved_history_fixture".into(), "audible-state".into());
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    assert!(
+        s.execute("agent.previewVersionDraft", json!({"token":read["token"],"sequence":id.0,"version":1}))
+            .unwrap_err()
+            .to_string()
+            .contains("historical sequence annotations differ")
+    );
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.history.undo.len(), depth);
+}
+
+#[test]
+fn private_history_draft_rejects_incomplete_or_foreign_final_stamps_without_publication() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.approveHeld");
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let restore = s.execute("agent.previewVersionDraft", json!({"token":basis["token"],"sequence":id.0,"version":1})).unwrap();
+    for (key, value) in [("created", json!("")), ("reason", json!("")), ("restored_from", json!(2)), ("version", json!(2)), ("project_id", json!("p_foreign"))]
+    {
+        let mut meta: Value = serde_json::from_str(&before.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+        meta["root"] = json!({"version":3,"created":"2026-12-02T00:00:00Z","author":"agent","restored_from":1,"diff":{"author":"agent","restored_from":1,"restore_reason":"The editor requested the original cut."}});
+        meta["fields"] = json!(["version", "created", "author", "restored_from", "diff"]);
+        if key == "project_id" {
+            meta[key] = value;
+        } else if key == "reason" {
+            meta["root"]["diff"]["restore_reason"] = value;
+        } else {
+            meta["root"][key] = value;
+        }
+        let staged=s.execute("agent.previewDraft",json!({"token":basis["token"],"sequence":id.0,"basePreview":restore["preview"],"operations":[{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]})).unwrap();
+        assert!(
+            s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":staged["preview"]}))
+                .unwrap_err()
+                .to_string()
+                .contains("final new-version agent stamp")
+        );
+        s.execute("agent.discardPreview", json!({"preview":staged["preview"]})).unwrap();
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.sequence_history, history);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+}
