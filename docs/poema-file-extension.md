@@ -4,7 +4,32 @@ The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revis
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+## Current writer floor and the reserved v11
+
+On this normal branch, a project with Poema state or essential history is
+written with extension **at least v7**, even if its individual fields originated
+in v1–v6. Older supported extension files still load with their existing
+meanings. Ordinary projects without Poema state/history keep the upstream tag
+and schema and receive no extension.
+
+| State present in the live project or essential history | Current writer version |
+|---|---:|
+| Any Poema extension state/history, without a later condition below | 7 |
+| Nonempty assembly audit index | 8 |
+| Source-anchored scratch windows/isolation in current or archived graphs | 9 |
+| Nonempty fitted-window choice ledger | 10 |
+| Recorder audio-sync auditions in current or archived graphs | 12 |
+
+The writer checks these conditions in descending precedence: audio auditions,
+fitted-window choices, scratch state, assembly audits, then the v7 floor. A
+historical audition therefore still requires v12 after the current cut changes.
+**v11 is reserved for the separate held film-format work (#60)**. This normal
+branch does not write v11 and explicitly refuses to read an extension labeled
+v11; its acceptance needs that branch's own native proofs. The numbering gap
+is deliberate, not an accidental migration or permission to reinterpret v11.
+Upstream SCHEMA_VERSION and craft-fcproj-format stay unchanged.
+
+Historical extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
@@ -372,3 +397,40 @@ legacy timeline/version pointers remain frozen. A missing drive blocks work;
 cleanup of known private preview ids waits for verified owner/drive checks; a
 blocked runtime first requires explicit reconciliation. No edit is replayed and
 the drive guard is never bypassed.
+
+## Editor audio-sync auditions (extension v12)
+
+The editor's propose/next/nudge actions audition recorder sound in the current
+cut and mute camera scratch, labelled proposed. They are distinct from held
+agent proposals and finishes: there is no acceptance action. The current
+`Project.poema_audio_sync` map is normal undoable native state, keyed by host
+film id, with bounded validated JSON values preserving the existing caller's
+rankings, rejected candidates and cumulative nudge. It is not an essential audit
+outside Undo and never supplies physical clip geometry.
+
+A project preview may update it only alongside an explicit nonempty edit scope
+owned by that film. A sequence-scoped batch still refuses project-state edits.
+Physical sound, scratch muting, and the global audition state publish together;
+one Undo restores their preceding state.
+
+Only files containing this state in the current project or retained archive
+require v12. The live map is extracted into the mandatory Poema extension, never
+upstream's core schema. Older readers refuse rather than dropping the audition.
+Malformed or mislabeled current/archive state refuses. Existing files retain
+their prior extension version; upstream numbering and craft-libs are unchanged.
+Version 11 is reserved for the separate, held film-format work and is explicitly
+unsupported on this branch; supporting it requires composing and qualifying that
+implementation, not accepting its number alone. Original fixtures: @1nspired.
+
+The same v12 feature retains an optional native editorial `track_order` for
+cross-kind presentation (for example, a Sync audio lane appended after the empty
+caption lane). It must name every physical lane exactly once and cannot reorder
+lanes within any kind. Actual native audio/video lane order still determines
+mixing and compositing. Old readers refuse this presentation state even if an
+audition map is absent; the order participates in normal native Undo.
+
+Retained current audition state marks a project as managed even when no item
+retains editorial metadata. Save/open/copy keep the existing Unix file lease;
+non-Unix save/copy/autosave refuse before any write. Ordinary empty-map projects
+retain their existing ownership behavior. The synthetic ownership test runs on
+every platform, asserting the intended lease or refusal without a cfg skip.

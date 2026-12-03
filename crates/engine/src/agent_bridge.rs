@@ -171,12 +171,14 @@ fn allowed(id: &str) -> bool {
             | "timeline.razor"
             | "timeline.place"
             | "sequence.addTracks"
+            | "sequence.deleteTrack"
             | "edit.clear"
             | "poema.setCarrier"
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
             | "poema.recordInterchangeImport"
+            | "poema.setAudioSyncState"
             | "poema.deleteSequence"
             | "poema.setImportedSourceRange"
             | "poema.configureClip"
@@ -571,6 +573,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec("poema.setSequenceRecord", "Set Poema sequence catalog metadata", crate::poema_sequences::record, true)
         },
         spec("poema.recordInterchangeImport", "Record native interchange provenance", crate::poema_interchange::record, true),
+        spec("poema.setAudioSyncState", "Set current native audio audition state", crate::poema_audio_sync::set, true),
         CommandSpec {
             params: r#"{"name":str,"frame":{"width":u32,"height":u32,"rate":{"num":i64,"den":i64}}?,"from":sequenceId?,"activate":bool?}; exactly one of frame/from; current snapshot only"#,
             ..spec("poema.createSequence", "Create or copy Poema sequence", crate::poema_sequences::create, true)

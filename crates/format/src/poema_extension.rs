@@ -4,7 +4,9 @@
 use super::{FORMAT_ID, FormatError, Loaded, MIGRATIONS, Project, ProjectView, SequenceHistory, Value, generator};
 use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
-const VERSION: u32 = 10;
+// v11 belongs to the separately held film-format work. Do not admit its state
+// without that implementation/proof merely because this build supports v12.
+const VERSION: u32 = 12;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -74,6 +76,15 @@ fn has_scratch(project: &Project) -> bool {
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
 }
+fn has_audio_sync(project: &Project) -> bool {
+    !project.poema_audio_sync.is_empty()
+        || project.items.values().any(|i| {
+            i.metadata.get("poema.editorial.v1").and_then(|raw| serde_json::from_str::<Value>(raw).ok()).is_some_and(|v| v.get("track_order").is_some())
+        })
+}
+fn audio_sync_address(path: &[String]) -> bool {
+    path.len() == 1 && path[0] == "poema_audio_sync"
+}
 fn programme_field(path: &[String]) -> bool {
     path.len() == 5
         && path[0] == "items"
@@ -140,8 +151,8 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
         let Some(key) = entry.path.last() else { return Err(error("empty extension path")) };
         let parent = entry.path.iter().rev().nth(1).map(String::as_str).unwrap_or("");
         if entry.path.len() > MAX_DEPTH
-            || entry.path.first().is_none_or(|p| p != "items")
-            || !(field(key, parent, &entry.value) || programme_field(&entry.path))
+            || !audio_sync_address(&entry.path) && entry.path.first().is_none_or(|p| p != "items")
+            || !(audio_sync_address(&entry.path) || field(key, parent, &entry.value) || programme_field(&entry.path))
             || !seen.insert(entry.path.clone())
         {
             return Err(error("invalid or duplicate Poema extension address"));
@@ -164,11 +175,13 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
     Ok(())
 }
 pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Option<&SequenceHistory>, pretty: bool) -> Result<Vec<u8>, FormatError> {
+    filmcraft_project::validate_audio_sync_state(project).map_err(error)?;
     history.cloned().unwrap_or_default().validate_project(project).map_err(error)?;
     filmcraft_project::AudioWindow::validate_project(project).map_err(error)?;
     if let Some(history) = history {
         for versions in history.versions.values() {
             for version in versions.values() {
+                filmcraft_project::validate_audio_sync_state(&version.snapshot).map_err(error)?;
                 filmcraft_project::AudioWindow::validate_project(&version.snapshot).map_err(error)?;
             }
         }
@@ -180,10 +193,15 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
     if let Some(items) = core.get_mut("items") {
         extract(items, &mut vec!["items".into()], &mut state, 0)?;
     }
+    if let Some(value) = core.as_object_mut().and_then(|o| o.remove("poema_audio_sync")) {
+        state.push(Entry { path: vec!["poema_audio_sync".into()], value });
+    }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if !history.fit_pick_records.is_empty() {
+        let version = if has_audio_sync(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot)) {
             VERSION
+        } else if !history.fit_pick_records.is_empty() {
+            10
         } else if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
             9
         } else if history.assembly_audits.is_empty() {
@@ -222,8 +240,11 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
             return Err(error("native fit-pick receipts require Poema extension version 10"));
         }
         let extension: Extension = serde_json::from_value(raw).map_err(|e| error(format!("invalid Poema extension: {e}")))?;
-        if !(1..=VERSION).contains(&extension.version) {
+        if !(1..=VERSION).contains(&extension.version) || extension.version == 11 {
             return Err(error(format!("Poema extension v{} requires a newer Poema FilmCraft build", extension.version)));
+        }
+        if extension.version < 12 && extension.state.iter().any(|e| audio_sync_address(&e.path)) {
+            return Err(error("native audio auditions require Poema extension version 12"));
         }
         restore(envelope.get_mut("project").ok_or_else(|| error("project missing"))?, &extension.state)?;
         extension_version = extension.version;
@@ -270,6 +291,15 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         }
     }
     let mut loaded = super::loaded(env, found);
+    if extension_version < 12 && (has_audio_sync(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot))) {
+        return Err(error("native audio auditions require Poema extension version 12"));
+    }
+    filmcraft_project::validate_audio_sync_state(&loaded.project).map_err(error)?;
+    for versions in history.versions.values() {
+        for version in versions.values() {
+            filmcraft_project::validate_audio_sync_state(&version.snapshot).map_err(error)?;
+        }
+    }
     // Detect the feature only at typed Project metadata addresses. Ruling words
     // and opaque provenance may name the key without enabling any link state.
     if extension_version < 4
@@ -344,6 +374,9 @@ fn legacy_marker(envelope: &Value) -> bool {
 }
 pub(super) fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     let envelope: Value = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+    if envelope["project"].get("poema_audio_sync").is_some() {
+        return Err(error("native audio audition state must live in the mandatory Poema extension version 12"));
+    }
     let tag = envelope["format"].as_str();
     let found = envelope["schema_version"].as_u64();
     if tag == Some(TAG) {

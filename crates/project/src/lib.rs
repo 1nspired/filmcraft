@@ -19,8 +19,10 @@ mod program_extent;
 pub use audio_crossfades::{AudioCrossfade, CrossfadeSide};
 mod program_transitions;
 pub use program_transitions::ProgramTransition;
+mod poema_audio_sync;
 mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};
+pub use poema_audio_sync::{AudioSyncCandidate, AudioSyncState, validate_audio_sync_state};
 pub use program_extent::ProgramExtentPolicy;
 pub use sequence_history::{AssemblyAudit, MAX_EDITORIAL_VERSION, MAX_HISTORY_KEYS, MAX_SEQUENCE_VERSIONS, SequenceHistory, SequenceVersion};
 
@@ -139,6 +141,11 @@ pub struct Project {
     /// instructions for whoever opens it next, frame numbers and the like. Schema v15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Undoable Poema audio auditions, keyed by the host film. The format
+    /// bridge extracts this into the mandatory Poema extension, never upstream
+    /// schema numbers. Immutable version snapshots retain the same native data.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub poema_audio_sync: BTreeMap<String, String>,
 }
 
 impl Default for Project {
@@ -168,6 +175,7 @@ impl Project {
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
             notes: String::new(),
+            poema_audio_sync: BTreeMap::new(),
         }
     }
 

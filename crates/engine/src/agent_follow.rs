@@ -59,6 +59,10 @@ struct Request {
     creations: Vec<Creation>,
     #[serde(default)]
     assembly_audits: Vec<AssemblyAudit>,
+    /// Undoable editor audition state, applied only in this explicit project
+    /// transaction, never as an escape from a sequence-scoped command batch.
+    #[serde(default)]
+    audio_sync: Option<Value>,
     /// Durable choice rows publish atomically with the sequence, outside cut Undo.
     #[serde(default)]
     fit_pick_appends: Vec<Append>,
@@ -149,6 +153,13 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         staged = next;
         results.extend(rows);
     }
+    if let Some(state) = r.audio_sync {
+        let sequence = state.get("sequence").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "audio audition needs its explicit edited sequence"))?;
+        if !seen.contains(&sequence) {
+            return Err(bad(CMD, "audio audition must belong to an explicit nonempty edit scope"));
+        }
+        results.push(staged.execute("poema.setAudioSyncState", state)?);
+    }
     let mut archived = BTreeSet::new();
     for id in r.archive_scopes {
         if !seen.contains(&id) || !archived.insert(id) {
@@ -165,7 +176,12 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     }
     let addressed: Vec<_> =
         r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
-    let mut history = (*poema_versions::captured_follows(&archive_basis, &staged.project, &addressed)?).clone();
+    let mut history = (*if created_sequences.is_empty() {
+        poema_versions::captured_follows(s, &staged.project, &addressed)?
+    } else {
+        poema_versions::captured_project(s, &archive_basis.project, &staged.project, &addressed)?
+    })
+    .clone();
     for id in r.import_seeds {
         if !created_sequences.contains(&id) || !seen.contains(&id) || addressed.contains(&ItemId(id)) {
             return Err(bad(CMD, "import seeds must identify their own new, edited creation, outside follow/archive scopes"));
