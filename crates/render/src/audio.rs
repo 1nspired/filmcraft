@@ -461,13 +461,16 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     let buf = if remixed.is_some() {
         remixed
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
-        // An integer-speed clip can still begin between PCM samples. Retain
-        // its actual native source phase instead of truncating it, and sample
+        // ClipIdentity lives in the mandatory Poema extension. Unmanaged clips
+        // retain the upstream floor read, including an odd-frame NTSC slip;
+        // opting into fractional reads would filter their existing audio.
+        // A Poema clip can begin between PCM samples. Retain its actual native
+        // source phase instead of truncating it, and sample
         // the affine source clock per point so a clamped first point cannot
         // shift the rest of a block (or make request partitioning audible).
         let affine = item.source_in + (at - item.start);
         let first = affine.to_units_floor(sr as i64);
-        if item.frame_hold.is_some() || (Tick::from_units(first, sr as i64) == affine && src_start_ticks == affine) {
+        if item.identity.is_none() || item.frame_hold.is_some() || (Tick::from_units(first, sr as i64) == affine && src_start_ticks == affine) {
             src(src_start_ticks.to_units_floor(sr as i64), n)
         } else {
             src(first, n + 2).map(|raw| {
