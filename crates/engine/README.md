@@ -65,3 +65,12 @@ command stages retain its provenance; final publication requires a new agent
 version stamp and editor-grounded restore reason. Held targets, changed sources,
 unarchived live cuts and differing unproved sequence annotations refuse. This
 adds no Windows file-lease support and changes no direct history/UI semantics.
+
+`poema.publishChapterMarkers` stages the complete result of Poema's existing
+chapter policy as ordinary native point markers and the existing evidence table.
+Surviving editorial ids keep their native marker ids. Replacement, upsert and
+verification share this command; empty results can clear the table. Foreign or
+stale evidence, duplicate/unsorted identities, unsupported field presence and
+over-budget input refuse inside clone-and-check. The paired host must prove the
+unchanged cue/senior policy, private draft lifecycle and final publication before
+enabling any caller. No client media, new format or lease behavior is added.
