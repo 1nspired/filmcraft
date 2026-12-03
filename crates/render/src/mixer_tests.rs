@@ -68,8 +68,8 @@ fn ordinary_ntsc_odd_frame_slips_keep_upstream_floor_pcm() {
         for source_frame in [1, 3, 7] {
             // Independent frame/sample arithmetic, without the renderer's tick
             // conversion or source-clock helper. Each odd slip is off the PCM grid.
-            let numerator = source_frame * SR * i64::from(rate.den);
-            let denominator = i64::from(rate.num);
+            let numerator = source_frame * SR * rate.den;
+            let denominator = rate.num;
             assert_ne!(numerator % denominator, 0);
             let first = numerator / denominator;
             for source_channel in 0..2 {
@@ -106,8 +106,8 @@ fn poema_ntsc_odd_frame_slips_keep_fractional_pcm() {
                     let rendered = rig.mix(start, 257);
                     for (channel, samples) in rendered.iter().enumerate() {
                         for (i, actual) in samples.iter().enumerate() {
-                            let denominator = i64::from(rate.num);
-                            let numerator = source_frame * SR * i64::from(rate.den) + (start + i as i64) * denominator;
+                            let denominator = rate.num;
+                            let numerator = source_frame * SR * rate.den + (start + i as i64) * denominator;
                             let index = numerator / denominator;
                             let fraction = ((numerator % denominator) as f64 / denominator as f64) as f32;
                             let a = phase_tone(index, usize::from(source_channel));
