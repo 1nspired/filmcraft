@@ -149,6 +149,22 @@ fn file_name(path: &str) -> String {
 }
 
 impl MediaPool {
+    /// A private catalog-import stage shares existing decoder handles but owns
+    /// its cache and path-policy maps. New imports cannot enter the live pool
+    /// until the prepared project commits. Existing decoder callbacks retain
+    /// their shared offline/monitor status, including after pool adoption.
+    pub(crate) fn private_imports(&self) -> Self {
+        Self {
+            sources: RwLock::new(self.sources.read().unwrap_or_else(PoisonError::into_inner).clone()),
+            proxies: RwLock::new(self.proxies.read().unwrap_or_else(PoisonError::into_inner).clone()),
+            offline: self.offline.clone(),
+            use_proxies: AtomicBool::new(self.use_proxies()),
+            failures: self.failures.clone(),
+            openers: RwLock::new(self.openers.read().unwrap_or_else(PoisonError::into_inner).clone()),
+            stored: RwLock::new(self.stored.read().unwrap_or_else(PoisonError::into_inner).clone()),
+        }
+    }
+
     pub fn register_opener(&self, o: Opener) {
         self.openers.write().unwrap_or_else(PoisonError::into_inner).push(o);
     }

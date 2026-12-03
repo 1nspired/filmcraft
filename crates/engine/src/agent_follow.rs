@@ -91,7 +91,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.project = s.project.clone();
     staged.sequence_history = s.sequence_history.clone();
     staged.state = s.state.clone();
-    staged.media = s.media.clone();
+    staged.media = if r.media_imports.is_empty() { s.media.clone() } else { Arc::new(s.media.private_imports()) };
     staged.prefs = s.prefs.clone();
     let mut results = Vec::new();
     let mut paths = BTreeSet::new();
