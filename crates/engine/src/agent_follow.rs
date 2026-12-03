@@ -676,6 +676,14 @@ mod preview_media_tests {
         fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
             Err(std::io::Error::other("synthetic fixture is read only"))
         }
+        fn file_size(&self, _path: &str) -> std::io::Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+        fn read_range(&self, _path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+            let start = usize::try_from(offset).unwrap_or(self.bytes.len()).min(self.bytes.len());
+            let end = start.saturating_add(len).min(self.bytes.len());
+            Ok(self.bytes[start..end].to_vec())
+        }
         fn reader(&self, _path: &str) -> Option<std::io::Result<SharedReader>> {
             let reader: SharedReader = Arc::new(MemReader(self.bytes.clone()));
             self.opened.lock().unwrap().push(Arc::downgrade(&reader));
@@ -732,6 +740,7 @@ mod preview_media_tests {
         let mut args = request(&mut s, &path);
         args["scopes"] = json!([{"sequence":u64::MAX,"operations":[{"command":"timeline.trim","params":{"clip":1,"edge":"out","deltaFrames":-1}}]}]);
         assert!(s.execute(CMD, args).is_err());
+        assert!(files.opened.lock().unwrap().len() > 1, "the failure follows an actual streamed import");
         assert_eq!(files.retained_readers(), 0, "a rejected suffix must drop the staged streamed decoder");
         assert_eq!(s.media.follow(&path).unwrap(), policy);
         assert!(Arc::ptr_eq(&s.project, &project));
