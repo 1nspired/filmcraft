@@ -4,7 +4,32 @@ The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revis
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+## Current writer floor and the reserved v11
+
+On this normal branch, a project with Poema state or essential history is
+written with extension **at least v7**, even if its individual fields originated
+in v1–v6. Older supported extension files still load with their existing
+meanings. Ordinary projects without Poema state/history keep the upstream tag
+and schema and receive no extension.
+
+| State present in the live project or essential history | Current writer version |
+|---|---:|
+| Any Poema extension state/history, without a later condition below | 7 |
+| Nonempty assembly audit index | 8 |
+| Source-anchored scratch windows/isolation in current or archived graphs | 9 |
+| Nonempty fitted-window choice ledger | 10 |
+| Recorder audio-sync auditions in current or archived graphs | 12 |
+
+The writer checks these conditions in descending precedence: audio auditions,
+fitted-window choices, scratch state, assembly audits, then the v7 floor. A
+historical audition therefore still requires v12 after the current cut changes.
+**v11 is reserved for the separate held film-format work (#60)**. This normal
+branch does not write v11 and explicitly refuses to read an extension labeled
+v11; its acceptance needs that branch's own native proofs. The numbering gap
+is deliberate, not an accidental migration or permission to reinterpret v11.
+Upstream SCHEMA_VERSION and craft-fcproj-format stay unchanged.
+
+Historical extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
