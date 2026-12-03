@@ -560,6 +560,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.checkVersionIdentity", "Check archived native identity namespace", crate::poema_versions::check_identity, false),
         spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
         spec("agent.renderCurrent", "Render guarded current native cut", crate::poema_render::render, false),
+        CommandSpec {
+            params: r#"{"token":str,"sequence":id,"export":{"path":str,"wait":true,...}}"#,
+            ..spec("agent.renderSequence", "Render guarded named current native cut", crate::poema_render::render_sequence, false)
+        },
         spec("poema.importCaptions", "Import exact native caption items", crate::poema_captions::import, true),
         spec("poema.replaceCaptions", "Replace derived native caption items", crate::poema_captions::replace, true),
         spec("poema.versionInfo", "Read native editorial versions", crate::poema_versions::info, false),

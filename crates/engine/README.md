@@ -2,6 +2,16 @@
 
 Session::execute is the shared UI/control/MCP command door. Project edits use the native clone/check and snapshot history; preview stages remain private until a guarded commit. Native geometry uses integer Tick values.
 
+`agent.renderSequence` reads an explicit existing current sequence under the
+foreground project's read ticket. Its isolated Session shares the captured
+immutable Project and selects only its own render scope; it does not switch the
+real editor, publish a cut, rotate its pending ticket or add Undo/journal state.
+Waited export requires a new canonical output path and refuses nested retargets.
+`agent.renderCurrent` keeps its original active-only request contract. The named
+reader supports explicit Poema preview rendering without using a legacy file or
+checking out an archived cut. File formats, managed-file leases and project
+schema/extension versions are unchanged.
+
 For a sequence explicitly using ProgramExtentPolicy::Poema, direct timeline.trim protects actually changed identity-bearing targets as human inside its existing checked sequence clone. Agent staging is explicitly distinguished by BridgeState.staging and never gains an automatic human pin. The annotation changes no source intervals, carriers or unrelated fields. Ordinary native sequences, identity-free/no-op targets and locked partners retain their prior behavior. A ripple moves following items without claiming they were explicitly human-trimmed. Undo/Redo restores protection with the original edit.
 
 The bounded native tests use independent complete Project expectations, actual command journal and owned/human history, linked/locked targets, harness program duration, unchanged defaults, no-op/invalid input, agent preview/concurrent read and real-human invalidation. The paired host proof compares complete independent Poema human/agent references, Resolve snapshots and actual frame/PCM output at24/rational rates. Exact source revision and final suite results belong in the linked PRs after acceptance runs.
