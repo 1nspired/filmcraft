@@ -99,6 +99,25 @@ pub(crate) fn captured(s: &Session, next: &Arc<Project>) -> Result<Arc<SequenceH
     preflight(next, &history)?;
     Ok(Arc::new(history))
 }
+/// A parsed import seeds its first immutable cut directly at version zero.
+/// The unobserved empty constructor must never become its historical v0.
+pub(crate) fn capture_import_seed(original: &Session, next: &Arc<Project>, history: &mut SequenceHistory, id: ItemId) -> Result<()> {
+    let a = required(next, id)?;
+    let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
+    if original.project.item(id).is_some()
+        || a.version != 0
+        || history.versions.contains_key(&key)
+        || history.floors.contains_key(&key)
+        || history.follow_records.contains_key(&key)
+        || history.assembly_audits.contains_key(&key)
+        || history.fit_pick_records.contains_key(&key)
+        || next.item(id).is_none_or(|item| !item.metadata.contains_key(crate::poema_interchange::KEY))
+    {
+        return Err(bad(CMD, "import seed must be a newly created, unreserved version-zero namespace with native provenance"));
+    }
+    retain(history, next.clone(), &a)?;
+    preflight(next, history)
+}
 /// A follow promises to keep the prior cut even before a held proposal has
 /// established this namespace. Do not reuse a version after cut Undo.
 pub(crate) fn captured_follows(s: &Session, next: &Arc<Project>, scopes: &[ItemId]) -> Result<Arc<SequenceHistory>> {

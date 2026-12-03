@@ -102,6 +102,8 @@ pub(crate) fn create(s: &mut Session, params: &Value) -> Result<Value> {
             item.metadata = source.metadata;
             // A current-cut copy is never a copy of its pending approval.
             item.metadata.remove(crate::poema_versions::HELD);
+            // A new cut is not another import of the external document.
+            item.metadata.remove(crate::poema_interchange::KEY);
             item.split = source.split;
             id
         } else {
