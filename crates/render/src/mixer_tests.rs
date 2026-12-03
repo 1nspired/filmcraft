@@ -33,6 +33,16 @@ fn phase_tone(sample: i64, channel: usize) -> f32 {
     if channel == 0 { value } else { value * 0.5 }
 }
 
+fn mark_poema_phase(clip: &mut filmcraft_project::TrackItem) {
+    // ClipIdentity is fork-only provenance in the mandatory Poema extension.
+    clip.identity = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "id": "phase_clip", "annotations": {"poema.editorial.v1": "{\"fields\":[],\"props\":{}}"}
+        }))
+        .unwrap(),
+    ));
+}
+
 fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool, source_channel: u16) -> Rig {
     let mut rig = Rig::new(&[phase_tone]);
     let sequence = rig.p.sequence_mut(rig.seq).unwrap();
@@ -47,13 +57,7 @@ fn phase_rig(rate: FrameRate, source_frame: i64, poema: bool, source_channel: u1
     clip.source_in = rate.tick_of(source_frame);
     clip.duration = rate.tick_of(90);
     if poema {
-        // ClipIdentity is fork-only provenance in the mandatory Poema extension.
-        clip.identity = Some(Box::new(
-            serde_json::from_value(serde_json::json!({
-                "id": "phase_clip", "annotations": {"poema.editorial.v1": "{\"fields\":[],\"props\":{}}"}
-            }))
-            .unwrap(),
-        ));
+        mark_poema_phase(clip);
     }
     rig
 }
@@ -1284,6 +1288,7 @@ fn unity_speed_fractional_source_and_record_phases_are_interpolated_and_partitio
         for residual in [0, 254016, -254016] {
             let mut r = Rig::new(&[signal]);
             let item = &mut r.track(0).items[0];
+            mark_poema_phase(item); // This continuous source-clock proof belongs to Poema.
             item.start = Tick(376 * TICKS_PER_SECOND / (10 * SR)); // 37.6 samples at48k.
             item.duration = Tick::from_units(100, SR);
             item.source_in = Tick((source * TICKS_PER_SECOND as f64 / SR as f64).round() as i64);
@@ -1316,6 +1321,7 @@ fn unity_speed_fractional_source_and_record_phases_are_interpolated_and_partitio
 fn fractional_negative_source_tail_keeps_the_last_sample_point_before_source_out() {
     let mut r = Rig::new(&[dc]);
     let item = &mut r.track(0).items[0];
+    mark_poema_phase(item); // The source-tail extension is a Poema fixture.
     item.duration = Tick::from_units(100, SR);
     item.set_source_out(Tick::from_units(100, SR) - Tick(1323000)); //99.75 samples.
     let result = r.mix(95, 10);
