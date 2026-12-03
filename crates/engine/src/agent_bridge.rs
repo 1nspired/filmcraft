@@ -526,6 +526,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("agent.document", "Read lossless native project", crate::native_document::read, false),
         spec("agent.apply", "Apply guarded Poema batch", apply, true),
         spec("agent.preview", "Preview isolated Poema batch", crate::agent_preview::preview, false),
+        spec("agent.previewDraft", "Extend private Poema sequence draft", crate::agent_preview::preview_draft, false),
         CommandSpec {
             params: r#"{"token":str,"sequence":id,"operations":[{"command":str,"params":object}],"label":str?}"#,
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)

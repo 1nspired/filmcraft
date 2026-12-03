@@ -344,3 +344,31 @@ bins and style keep their current meaning.
 Agent historical restore can carry the existing editorial root restored_from and a bounded, nonempty restore_reason in its agent-authored diff. Core still takes geometry from its immutable archive, clones and checks before publication, allocates above reserved history and owns Undo. No new persisted field or format version is introduced. Poema must run its unchanged transcript/caption/provisional policy before this command; the initial admitted host profile refuses if those policies would alter the archived cut. This is tool-context support, not a claim that the standard AgentRun lifecycle has been ported.
 
 Historical checkout/restore retains the archived native identity allocator (also beyond the live graph maximum). A read-only identity check and the publication command both refuse identities introduced by the archived sequence when they collide with live ids outside that sequence. Existing ids are preserved; unrelated state is never overwritten and no unproved remapping is attempted. This also applies after ordinary or owned Undo. The same history graphs survive fresh-file decode without an allocator repair.
+
+## Private standard-agent drafts
+
+`agent.previewDraft` extends an engine-owned sequence preview by opaque
+`basePreview` id and audited commands. The original live read ticket and exact
+sequence are required. A client cannot supply a replacement project. Each stage
+runs the existing scoped clone-and-check path, preserves the live editor and
+other sequences, and retains the original project/revision/editor guard. A human
+edit or view-state change refuses extension/publication instead of rebasing or
+replaying a possibly sent commit.
+
+Draft stages share the existing eight-preview bound and expire after one hour;
+ordinary previews retain their 60-second expiry. This accommodates a slow model
+turn without a polling heartbeat. `agent.discardPreview` cancels a private stage;
+`agent.commitPreview` publishes the checked final graph as one edit, owned Undo
+and journal event. Older retained stages allow an editor amendment to select its
+native parent. None of these private stages is serialized or crash-recovered:
+only an explicit successful commit enters project state/history. The project
+format and Poema extension versions are unchanged. In-memory drafts do not waive
+the Unix-only managed-file lease rule above.
+
+The standard Node harness uses these native previews for its bounded draft
+lifecycle and the existing annotation/caption/veto/version policy at final
+publication. Unproved editing profiles retain native reads. Source archives and
+legacy timeline/version pointers remain frozen. A missing drive blocks work;
+cleanup of known private preview ids waits for verified owner/drive checks; a
+blocked runtime first requires explicit reconciliation. No edit is replayed and
+the drive guard is never bypassed.

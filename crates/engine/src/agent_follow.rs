@@ -91,7 +91,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.project = s.project.clone();
     staged.sequence_history = s.sequence_history.clone();
     staged.state = s.state.clone();
-    staged.media = s.media.clone();
+    staged.media = if r.media_imports.is_empty() { s.media.clone() } else { Arc::new(s.media.private_imports()) };
     staged.prefs = s.prefs.clone();
     let mut results = Vec::new();
     let mut paths = BTreeSet::new();
@@ -655,5 +655,115 @@ mod media_import_tests {
         assert_eq!(events.try_recv().unwrap()["command"], "agent.undo");
         assert!(events.try_recv().is_err());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+// Original synthetic IEEE-float audio and tracked in-memory readers by @1nspired.
+#[cfg(test)]
+mod preview_media_tests {
+    use super::*;
+    use filmcraft_media::{SharedReader, reader::MemReader};
+    use std::sync::{Mutex, Weak};
+
+    struct Files {
+        bytes: Arc<[u8]>,
+        opened: Mutex<Vec<Weak<dyn filmcraft_media::reader::ByteReader>>>,
+    }
+    impl crate::Services for Files {
+        fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("synthetic fixture requires streamed reads"))
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Err(std::io::Error::other("synthetic fixture is read only"))
+        }
+        fn file_size(&self, _path: &str) -> std::io::Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+        fn read_range(&self, _path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+            let start = usize::try_from(offset).unwrap_or(self.bytes.len()).min(self.bytes.len());
+            let end = start.saturating_add(len).min(self.bytes.len());
+            Ok(self.bytes[start..end].to_vec())
+        }
+        fn reader(&self, _path: &str) -> Option<std::io::Result<SharedReader>> {
+            let reader: SharedReader = Arc::new(MemReader(self.bytes.clone()));
+            self.opened.lock().unwrap().push(Arc::downgrade(&reader));
+            Some(Ok(reader))
+        }
+    }
+    impl Files {
+        fn retained_readers(&self) -> usize {
+            self.opened.lock().unwrap().iter().filter(|r| r.strong_count() > 0).count()
+        }
+    }
+    fn fixture() -> (Session, Arc<Files>, String) {
+        let mut bytes = crate::previews::wav_header_f32(2, 48000).unwrap().to_vec();
+        for sample in [0.25_f32, -0.5, -0.25, 0.5] {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let files = Arc::new(Files { bytes: bytes.into(), opened: Mutex::default() });
+        let s = Session::new(files.clone());
+        let path = std::env::temp_dir().join("preview-media-child").join("..").join("preview-media.wav").to_string_lossy().into_owned();
+        s.media.add_stored_paths([path.clone()], None);
+        assert_ne!(s.media.follow(&path).unwrap(), path, "stored path has an independently observable normalized policy");
+        (s, files, path)
+    }
+    fn request(s: &mut Session, path: &str) -> Value {
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        json!({"token":read["token"],"scopes":[],"mediaImports":[path]})
+    }
+    #[test]
+    fn discarded_and_stale_project_imports_release_readers_without_relaxing_live_paths() {
+        for stale in [false, true] {
+            let (mut s, files, path) = fixture();
+            let policy = s.media.follow(&path).unwrap();
+            let project = s.project.clone();
+            let args = request(&mut s, &path);
+            let preview = s.execute(CMD, args.clone()).unwrap();
+            assert!(files.retained_readers() > 0, "the pending preview owns its streamed decoder");
+            assert_eq!(s.media.follow(&path).unwrap(), policy, "a preview must not allow a stored live path");
+            if stale {
+                s.state.linked_selection = !s.state.linked_selection;
+                assert!(s.execute("agent.commitPreview", json!({"token":args["token"],"preview":preview["preview"]})).is_err());
+                assert_eq!(s.media.follow(&path).unwrap(), policy);
+            }
+            s.execute("agent.discardPreview", json!({"preview":preview["preview"]})).unwrap();
+            assert_eq!(files.retained_readers(), 0, "discard releases every imported streamed reader");
+            assert!(Arc::ptr_eq(&s.project, &project));
+            assert!(s.history.undo.is_empty());
+        }
+    }
+    #[test]
+    fn a_late_project_stage_error_releases_imported_readers_and_preserves_live_path_policy() {
+        let (mut s, files, path) = fixture();
+        let policy = s.media.follow(&path).unwrap();
+        let project = s.project.clone();
+        let mut args = request(&mut s, &path);
+        args["scopes"] = json!([{"sequence":u64::MAX,"operations":[{"command":"timeline.trim","params":{"clip":1,"edge":"out","deltaFrames":-1}}]}]);
+        assert!(s.execute(CMD, args).is_err());
+        assert!(files.opened.lock().unwrap().len() > 1, "the failure follows an actual streamed import");
+        assert_eq!(files.retained_readers(), 0, "a rejected suffix must drop the staged streamed decoder");
+        assert_eq!(s.media.follow(&path).unwrap(), policy);
+        assert!(Arc::ptr_eq(&s.project, &project));
+        assert!(s.history.undo.is_empty());
+    }
+    #[test]
+    fn accepted_project_import_adopts_its_decoder_and_path_with_one_edit_and_undo() {
+        let (mut s, files, path) = fixture();
+        let before = s.project.clone();
+        let args = request(&mut s, &path);
+        let preview = s.execute(CMD, args.clone()).unwrap();
+        let imported = preview["results"][0]["item"].as_u64().unwrap();
+        let committed = s.execute("agent.commitPreview", json!({"token":args["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.media.follow(&path).unwrap(), path);
+        assert_eq!(s.history.undo.len(), 1);
+        let opened = files.opened.lock().unwrap().len();
+        let source = s.media.full_res_source(&s.project, ItemId(imported), &*s.services).unwrap();
+        assert_eq!(files.opened.lock().unwrap().len(), opened, "commit adopts the already opened source");
+        assert_eq!(source.audio(0, 2, 48000).unwrap().channels, vec![vec![0.25, -0.25], vec![-0.5, 0.5]]);
+        drop(source);
+        assert!(files.retained_readers() > 0);
+        let read = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":read["token"],"commit":committed["commit"]})).unwrap();
+        assert_eq!(s.project, before);
     }
 }
