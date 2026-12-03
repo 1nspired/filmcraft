@@ -17,6 +17,8 @@ struct Intent {
     start: String,
     end: String,
     ripple: bool,
+    #[serde(default)]
+    source_precision: bool,
 }
 fn tick(raw: &str) -> Result<Tick> {
     let n = raw.parse::<i64>().map_err(|_| bad(CMD, "need canonical nonnegative ticks"))?;
@@ -36,6 +38,16 @@ fn saved_offset(n: i128) -> Result<String> {
         return Err(bad(CMD, "link offset outside native clock"));
     }
     Ok(value.to_string())
+}
+// The saved audio record clock is the existing settleRecord law: retain a
+// nearby sequence edge, otherwise keep six decimal seconds. Camera records
+// remain whole frames. Only the explicit speech precision profile uses it.
+fn saved_record(raw: Tick, rate: filmcraft_time::FrameRate) -> Result<Tick> {
+    let edge = rate.snap_nearest(raw);
+    if (raw.0 - edge.0).abs() < 254016 {
+        return Ok(edge);
+    }
+    Ok(Tick((six(raw.seconds())? * 254016000000.0).round() as i64))
 }
 #[derive(Clone)]
 struct Fragment {
@@ -109,7 +121,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         if q.program_extent != Some(filmcraft_project::ProgramExtentPolicy::Poema) || q.all_tracks().map(|t| t.items.len()).sum::<usize>() > 512 {
             return Err(bad(CMD, "need bounded Poema programme extent"));
         }
-        let frame = q.settings.frame_rate.frame_duration();
+        let rate = q.settings.frame_rate;
+        let frame = rate.frame_duration();
         if b <= a || a.0 % frame.0 != 0 || b.0 % frame.0 != 0 || b > q.duration() {
             return Err(bad(CMD, "need whole-frame range within programme"));
         }
@@ -129,18 +142,44 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                 return Err(bad(CMD, "range track is locked"));
             }
             let originals = std::mem::take(&mut track.items);
-            for original in originals {
-                if original.start.0 % frame.0 != 0
-                    || original.duration.0 % frame.0 != 0
+            for mut original in originals {
+                if ((original.start.0 % frame.0 != 0 || original.duration.0 % frame.0 != 0)
+                    && (!intent.source_precision
+                        || track.kind != TrackKind::Audio
+                        || (original.start.0 % frame.0 != 0 && original.start.0 % 254016 != 0)
+                        || (original.duration.0 % frame.0 != 0 && original.duration.0 % 254016 != 0)))
                     || original.speed != 1.0
                     || original.reverse
                     || original.frame_hold.is_some()
-                    || original.source_end_offset != Tick::ZERO
+                    || (!intent.source_precision && original.source_end_offset != Tick::ZERO)
+                    || original.source_end_offset.0.unsigned_abs() > 508032
                     || !original.source_channels.is_empty()
                     || original.audio_stream != 0
                     || original.effects.iter().any(|e| e.is_animated())
                 {
                     return Err(bad(CMD, "range needs normal-speed unmapped components without clip automation"));
+                }
+                // Speech tightening evaluates the actual continuous fade law,
+                // not the legacy ordinary fade's millisecond start rounding.
+                // Reuse the existing typed source window without inventing
+                // continuation fields on the editorial document.
+                if intent.source_precision
+                    && track.kind == TrackKind::Audio
+                    && let Some(e) = original.effect("clip_audio_fades")
+                {
+                    if !crate::poema_audio_fades::valid(e) {
+                        return Err(bad(CMD, "invalid speech fade"));
+                    }
+                    let w = AudioWindow {
+                        input: e.f64_at("in_seconds", Tick::ZERO),
+                        output: e.f64_at("out_seconds", Tick::ZERO),
+                        in_source: original.source_in.seconds(),
+                        out_source: original.source_out().seconds(),
+                        in_linear: e.param("in_linear").and_then(|p| p.value.as_bool()).unwrap_or(false),
+                        out_linear: e.param("out_linear").and_then(|p| p.value.as_bool()).unwrap_or(false),
+                    };
+                    original.effects.retain(|e| e.effect != "clip_audio_fades");
+                    original.effects.push(w.effect().ok_or_else(|| bad(CMD, "invalid speech fade window"))?);
                 }
                 let mut temp = track.clone();
                 temp.items = vec![original.clone()];
@@ -153,6 +192,12 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                     }
                     if intent.ripple && piece.start >= b {
                         piece.start -= range.duration;
+                    }
+                    if intent.source_precision && track.kind == TrackKind::Audio {
+                        let source_out = piece.source_out();
+                        piece.start = saved_record(piece.start, rate)?;
+                        piece.duration = saved_record(piece.duration, rate)?;
+                        piece.set_source_out(source_out);
                     }
                     fragments.push(Fragment { original: original.id.0, old_start, old_end, clip: piece.id });
                     track.items.push(piece);

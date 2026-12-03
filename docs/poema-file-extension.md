@@ -262,3 +262,36 @@ never in editorial annotations. The command uses existing extension fields and
 does not advance upstream or Poema file-format versions. Captions, transitions,
 retiming, source tails, mapping and clip automation require their combined proof.
 Original synthetic fixtures are by @1nspired; no client film is used.
+
+### Speech-derived source precision
+
+`poema.exciseRange` keeps its zero-source-tail requirement by default. Its
+explicit `sourcePrecision` intent admits only normal-speed source-tail residuals
+within two microseconds, for the saved nine-decimal camera/six-decimal recorder
+clock of Story Draft. Camera records remain exact sequence frames. Independent audio records use
+the existing saved-six `settleRecord` clock (retaining nearby sequence edges),
+with the source interval independently preserved. The native edit
+algebra cuts geometry; the registered `poema.setImportedSourceRange` command
+settles requested source edges without replacing a timeline. The source-range command retains its frame-conformed default; its explicit
+`sourcePrecision` audio intent admits only saved-six source points, frame/saved-six
+record clocks, normal speed and at most two microseconds of residual. Native
+geometry remains canonical; audio presentation settles the derived end to the
+existing saved-six view. Both commands use clone/check, journal and Undo. Larger residuals still refuse before publication.
+
+The optional schema-1 clip annotation `source_precision: true` is presentation
+only: it formats actual native ticks at camera saved precision. It contains no
+source boundary or alternate geometry. The original source/carrier fields,
+canonical links and all upstream schema numbers are unchanged.
+
+Speech-precision ranges reuse the typed AudioWindow intrinsic for continuous
+ordinary fades without adding editorial continuation fields. Unity-speed sound
+retains fractional native source phase through linear PCM interpolation, with
+per-sample mapping across block partitions; negative source tails include every
+sample point strictly before source-out while respecting the record window.
+These correct audible timing, add no file fields, and do not change integer-phase
+playback or the default range profile. Existing exact-tail tests remain intact.
+
+The unity-speed direct-read path also verifies that the first source point was
+not clamped. Fractional interpolation uses integer tick quotient/remainder, so
+a clamped first point and later aligned points produce exactly the same samples
+for whole, one-sample and irregular-block requests, without floating cancellation.

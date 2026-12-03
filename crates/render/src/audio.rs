@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::mixer::Override;
 use crate::{SourceProvider, transitions};
@@ -437,7 +437,12 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     let item_s1 = if item.source_end_offset.0 < 0 {
         let span = (item.source_out() - item.source_in).0;
         let audible = Tick((span as f64 / item.speed.abs().max(1e-6)).ceil() as i64);
-        (item.start + audible).min(item.end()).to_units_floor(sr as i64)
+        // Source-out is exclusive in continuous source time. Keep every
+        // output sample point before it, including the last fractional sample;
+        // the record window itself retains the existing floor clock.
+        let end = (item.start + audible).min(item.end());
+        let floor = end.to_units_floor(sr as i64);
+        (floor + i64::from(Tick::from_units(floor, sr as i64) < end)).min(item.end().to_units_floor(sr as i64))
     } else {
         item.end().to_units_floor(sr as i64)
     };
@@ -456,7 +461,38 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     let buf = if remixed.is_some() {
         remixed
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
-        src(src_start_ticks.to_units_floor(sr as i64), n)
+        // ClipIdentity lives in the mandatory Poema extension. Unmanaged clips
+        // retain the upstream floor read, including an odd-frame NTSC slip;
+        // opting into fractional reads would filter their existing audio.
+        // A Poema clip can begin between PCM samples. Retain its actual native
+        // source phase instead of truncating it, and sample
+        // the affine source clock per point so a clamped first point cannot
+        // shift the rest of a block (or make request partitioning audible).
+        let affine = item.source_in + (at - item.start);
+        let first = affine.to_units_floor(sr as i64);
+        if item.identity.is_none() || item.frame_hold.is_some() || (Tick::from_units(first, sr as i64) == affine && src_start_ticks == affine) {
+            src(src_start_ticks.to_units_floor(sr as i64), n)
+        } else {
+            src(first, n + 2).map(|raw| {
+                let mut b = AudioBuffer::silence(sr, raw.channel_count(), n);
+                for (channel, ch) in raw.channels.iter().enumerate() {
+                    for i in 0..n {
+                        let source = item.source_time_at(Tick::from_units(a0 + i as i64, sr as i64));
+                        // Split the exact tick ratio before converting the
+                        // fraction, so aligned samples stay exactly aligned
+                        // regardless of request size or a long source offset.
+                        let scaled = i128::from(source.0) * i128::from(sr);
+                        let unit = i128::from(TICKS_PER_SECOND);
+                        let index = (scaled.div_euclid(unit) - i128::from(first)).max(0) as usize;
+                        let fraction = (scaled.rem_euclid(unit) as f64 / TICKS_PER_SECOND as f64) as f32;
+                        let a = ch.get(index).copied().unwrap_or(0.0);
+                        let bb = ch.get(index + 1).copied().unwrap_or(a);
+                        b.channels[channel][i] = a + (bb - a) * fraction;
+                    }
+                }
+                b
+            })
+        }
     } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, a0, n, sr, w)).flatten() {
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
