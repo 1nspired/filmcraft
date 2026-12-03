@@ -10,6 +10,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 mod clip_identity;
+mod poema_film_format;
+pub use poema_film_format::{PoemaFilmFormat, ResolvedFilmFormat};
 mod component_links;
 pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
 mod framing;
@@ -111,6 +113,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_color_names: BTreeMap<HexColor, String>,
     pub settings: ProjectSettings,
+    /// Poema film defaults live in the required Poema file extension, never upstream schema fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poema_film_format: Option<PoemaFilmFormat>,
     pub root: Bin,
     pub items: BTreeMap<ItemId, ProjectItem>,
     /// Monotonic id source for all id types.
@@ -159,6 +164,7 @@ impl Project {
             custom_colors: Vec::new(),
             custom_color_names: BTreeMap::new(),
             settings: ProjectSettings::default(),
+            poema_film_format: None,
             root: Bin { id: BinId(0), name: name.into(), children: Vec::new() },
             items: BTreeMap::new(),
             next_id: 1,

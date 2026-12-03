@@ -72,6 +72,29 @@ pub(crate) fn preview_project(s: &mut Session, p: &Value) -> Result<Value> {
 }
 fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scope: bool) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.preview")?;
+    // Project-wide audited commands can change several sequence versions in
+    // one edit. Explicit archives retain those graphs without fake follow rows
+    // or weakening the sequence-scoped outside-state fence.
+    let archives = if !project_scope && scope.is_none() {
+        p.get("archiveScopes")
+            .map(|value| {
+                let rows = value.as_array().filter(|v| v.len() <= 64).ok_or_else(|| bad("agent.preview", "need at most 64 archive sequence addresses"))?;
+                let mut seen = std::collections::BTreeSet::new();
+                rows.iter()
+                    .map(|value| {
+                        let id = ItemId(value.as_u64().ok_or_else(|| bad("agent.preview", "archive scope needs an exact unsigned sequence address"))?);
+                        if !seen.insert(id) {
+                            return Err(bad("agent.preview", "archive scopes must be unique"));
+                        }
+                        Ok(id)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let project = s.project.clone();
     let revision = s.revision;
     let sequence = s.state.active_sequence;
@@ -93,10 +116,22 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
             None => agent_bridge::stage(s, p)?,
         }
     };
+    if !archives.is_empty() {
+        for id in &archives {
+            let before = crate::poema_versions::address(&s.project, *id)?
+                .ok_or_else(|| bad("agent.preview", "archive scope needs native editorial identity/version"))?;
+            let after = crate::poema_versions::address(&staged.project, *id)?
+                .ok_or_else(|| bad("agent.preview", "archive scope needs native editorial identity/version"))?;
+            if before.version == after.version {
+                return Err(bad("agent.preview", "archive scope requires a changed editorial version"));
+            }
+        }
+        staged.sequence_history = crate::poema_versions::captured_follows(s, &staged.project, &archives)?;
+    }
     let cut_changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?
         && !crate::poema_audio_fades::same_project_up_to_envelope_layout(&project, &staged.project)?
         && !crate::poema_program_transitions::cancelled_allocator_only(&project, &staged.project, p)?;
-    let history = project_scope.then(|| staged.sequence_history.clone());
+    let history = (project_scope || !archives.is_empty()).then(|| staged.sequence_history.clone());
     let changed = cut_changed || history.as_ref().is_some_and(|h| **h != *s.sequence_history);
     let document = native_document::read(&mut staged, &Value::Null)?;
     let store = &mut s.agent_bridge.previews;

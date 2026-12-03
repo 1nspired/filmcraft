@@ -229,9 +229,9 @@ fn corrupt_unknown_or_missing_essential_extension_never_falls_back_to_upstream()
             0 => {
                 wire.as_object_mut().unwrap().remove("poema_extension");
             }
-            // v8 now carries the native assembly audit. Keep exercising an
+            // v11 now carries native film defaults. Keep exercising an
             // unknown future version, with every refusal assertion unchanged.
-            1 => wire["poema_extension"]["version"] = serde_json::json!(11),
+            1 => wire["poema_extension"]["version"] = serde_json::json!(12),
             2 => wire["poema_extension"]["history"] = serde_json::json!({"versions":"bad"}),
             3 => wire["poema_extension"]["state"][0]["path"] = serde_json::json!(["items", "missing", "identity"]),
             4 => {
@@ -454,4 +454,111 @@ fn native_fit_pick_receipts_use_only_their_own_extension_and_refuse_old_numberin
     mislabeled["poema_extension"]["version"] = serde_json::json!(9);
     let error = decode(&serde_json::to_vec(&mislabeled).unwrap()).unwrap_err().to_string();
     assert!(error.contains("fit-pick receipts require Poema extension version 10"), "{error}");
+}
+
+fn film_format_fixture() -> (Project, SequenceHistory) {
+    let (mut project, mut history) = fixture();
+    let ids: Vec<_> = project.sequences().map(|item| item.id).collect();
+    for id in ids {
+        project.item_mut(id).unwrap().metadata.insert("poema.editorial.v1".into(), r#"{"schema":1,"project_id":"p_fixture"}"#.into());
+    }
+    for version in history.versions.values_mut().flat_map(|versions| versions.values_mut()) {
+        Arc::make_mut(version).snapshot = Arc::new(project.clone());
+    }
+    (project, history)
+}
+fn own_film_format(project: &Project) -> filmcraft_project::PoemaFilmFormat {
+    let project_id = project
+        .sequences()
+        .find_map(|item| {
+            item.metadata
+                .get("poema.editorial.v1")
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|meta| meta["project_id"].as_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| "own_film".into());
+    filmcraft_project::PoemaFilmFormat { project_id, settings: r#"{"fps":23.976,"width":1280,"height":720,"aspect":"16:9"}"#.into() }
+}
+#[test]
+fn film_format_is_required_v11_snapshot_state_without_upstream_number_changes() {
+    let (mut project, mut history) = film_format_fixture();
+    project.poema_film_format = Some(own_film_format(&project));
+    for version in history.versions.values_mut().flat_map(|versions| versions.values_mut()) {
+        Arc::make_mut(version).snapshot = Arc::new(project.clone());
+    }
+    for archive_only in [false, true] {
+        let live = if archive_only { film_format_fixture().0 } else { project.clone() };
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["schema_version"], craft_fcproj_format::SCHEMA_VERSION);
+        assert_eq!(wire["poema_extension"]["version"], 11);
+        assert!(wire["project"].get("poema_film_format").is_none());
+        let refused = match craft_fcproj_format::decode::<Value>(&bytes) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("unchanged upstream must refuse native film defaults"),
+        };
+        assert!(refused.contains("requires Poema extension support"), "{refused}");
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.project, live);
+        assert_eq!(restored.history, history);
+        assert_eq!(try_encode_with_history(&restored.project, None, Some(&restored.history), false).unwrap(), bytes);
+        let mut mislabeled = wire;
+        mislabeled["poema_extension"]["version"] = serde_json::json!(10);
+        assert!(decode(&serde_json::to_vec(&mislabeled).unwrap()).unwrap_err().to_string().contains("version 11"));
+    }
+}
+#[test]
+fn film_format_cannot_hide_in_a_plain_envelope_or_an_unrelated_root_address() {
+    let (mut project, history) = film_format_fixture();
+    project.poema_film_format = Some(own_film_format(&project));
+    let plain = craft_fcproj_format::encode(&project, Option::<&ProjectView>::None, generator(), false);
+    assert!(decode(&plain).unwrap_err().to_string().contains("mandatory Poema extension"));
+    let bytes = try_encode_with_history(&project, None, Some(&history), false).unwrap();
+    let original: Value = serde_json::from_slice(&bytes).unwrap();
+    for key in ["name", "settings", "next_id", "items"] {
+        let mut wire = original.clone();
+        let entry = wire["poema_extension"]["state"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["path"] == serde_json::json!(["poema_film_format"]))
+            .unwrap();
+        entry["path"] = serde_json::json!([key]);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "cannot replace root {key}");
+    }
+}
+#[test]
+fn film_format_rejects_foreign_invalid_and_non_format_state_before_persistence() {
+    let (mut project, history) = film_format_fixture();
+    let base = own_film_format(&project);
+    for settings in [
+        "null",
+        "{}",
+        r#"{"fps":24,"width":0,"height":720}"#,
+        r#"{"fps":24,"width":1280.5,"height":720}"#,
+        r#"{"fps":26,"width":1280,"height":720}"#,
+        r#"{"fps":24,"width":1280,"height":720,"provider":"not-a-provider"}"#,
+        r#"{"fps":24,"width":1280,"height":720,"aspect":false}"#,
+    ] {
+        project.poema_film_format = Some(filmcraft_project::PoemaFilmFormat { settings: settings.into(), ..base.clone() });
+        assert!(try_encode_with_history(&project, None, Some(&history), false).is_err(), "{settings}");
+    }
+    project.poema_film_format = Some(filmcraft_project::PoemaFilmFormat { project_id: "another_own_film".into(), ..base });
+    assert!(try_encode_with_history(&project, None, Some(&history), false).is_err());
+}
+#[test]
+fn ordinary_and_old_extension_projects_do_not_acquire_film_format_defaults() {
+    let plain = Project::new("Own unchanged defaults");
+    let bytes = try_encode_with_history(&plain, None, None, false).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["format"], FORMAT_ID);
+    assert!(wire["project"].get("poema_film_format").is_none());
+    assert_eq!(decode(&bytes).unwrap().project.poema_film_format, None);
+    let (project, history) = film_format_fixture();
+    let bytes = try_encode_with_history(&project, None, Some(&history), false).unwrap();
+    let wire: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_ne!(wire["poema_extension"]["version"], 11);
+    let loaded = decode(&bytes).unwrap();
+    assert_eq!(loaded.project, project);
+    assert_eq!(loaded.history, history);
 }
