@@ -74,6 +74,7 @@ impl CommandJournal {
 
 pub(crate) struct BridgeState {
     pub(crate) staging: bool,
+    pub(crate) component_audio_anchors: BTreeMap<ClipId, filmcraft_time::Tick>,
     pub(crate) owner: String,
     pub(crate) previews: crate::agent_preview::PreviewState,
     serial: u64,
@@ -86,6 +87,7 @@ impl Default for BridgeState {
     fn default() -> Self {
         Self {
             staging: false,
+            component_audio_anchors: BTreeMap::new(),
             owner: fresh_owner(),
             previews: Default::default(),
             serial: 0,
@@ -194,6 +196,7 @@ fn allowed(id: &str) -> bool {
             | "poema.insertAudioTake"
             | "poema.calibrateAudioTake"
             | "poema.insertComponents"
+            | "poema.trimComponents"
             | "poema.setSyncOffset"
             | "poema.reframePicture"
             | "poema.setPictureFrame"
@@ -300,6 +303,11 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>)
         // borrow the live editor's targets in a different sequence.
         staged.state.active_sequence = Some(sequence);
         staged.state.selection.clear();
+    }
+    // One editor gesture parks sound at the address at which the gesture
+    // began, including a roll whose first trim has already rippled a host.
+    if let Some(q) = staged.state.active_sequence.and_then(|id| staged.project.sequence(id)) {
+        staged.agent_bridge.component_audio_anchors = q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|c| (c.id, c.start))).collect();
     }
     let mut results = Vec::new();
     for op in ops {
@@ -500,6 +508,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.insertAudioTake", "Restore recorder take", crate::poema_audio_take::insert, true),
         spec("poema.calibrateAudioTake", "Calibrate recorder take", crate::poema_audio_take::calibrate, true),
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
+        spec("poema.trimComponents", "Trim Edit", crate::poema_linked_trim::apply, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
         spec("poema.beatOverlays", "Conform beat overlay edges", crate::poema_beat_overlays::apply, true),
