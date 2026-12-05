@@ -179,6 +179,7 @@ fn allowed(id: &str) -> bool {
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
+            | "poema.clearHeld"
             | "poema.recordInterchangeImport"
             | "poema.setAudioSyncState"
             | "poema.deleteSequence"
@@ -570,6 +571,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.declareVersionFloor", "Reserve imported native version ids", crate::poema_versions::floor, true),
         spec("agent.approveHeld", "Approve native held proposal", crate::poema_versions::approve, true),
         spec("agent.discardHeld", "Discard native held proposal", crate::poema_versions::discard, true),
+        spec("poema.clearHeld", "Clear superseded Poema finish", crate::poema_versions::clear_held, true),
         spec("agent.commitPreview", "Commit checked Poema preview", crate::agent_preview::commit, true),
         spec("agent.discardPreview", "Discard Poema preview", crate::agent_preview::discard, false),
         spec("agent.undo", "Undo owned Poema batch", |s, p| history(s, p, false), true),

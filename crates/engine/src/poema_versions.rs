@@ -354,6 +354,35 @@ pub(crate) fn decide(s: &mut Session, p: &Value, approve: bool) -> Result<Value>
     )?;
     Ok(json!({"protocol":1,"version":held.version,"approved":approve,"native":result}))
 }
+
+/// A new finish supersedes its pending predecessor in the same checked batch.
+/// The immutable candidate remains in history; this only clears its live pointer.
+pub(crate) fn clear_held(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "poema.clearHeld";
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        sequence: u64,
+    }
+    crate::project_owner::writable(s)?;
+    let request: Request = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let id = ItemId(request.sequence);
+    let address = required(&s.project, id)?;
+    let text = s.project.item(id).and_then(|item| item.metadata.get(HELD));
+    if text.is_none_or(|text| text == "null") {
+        return Ok(json!({"changed":false}));
+    }
+    let held = pending(&s.project, id)?;
+    let key = SequenceHistory::key(&address.project, &address.alias).map_err(|e| bad(CMD, e))?;
+    if s.sequence_history.versions.get(&key).is_none_or(|versions| !versions.contains_key(&held.version)) {
+        return Err(bad(CMD, "held native graph is missing"));
+    }
+    s.edit("Clear superseded Poema finish", move |project, _| {
+        project.item_mut(id).ok_or_else(|| bad(CMD, "sequence disappeared"))?.metadata.insert(HELD.into(), "null".into());
+        Ok(())
+    })?;
+    Ok(json!({"changed":true}))
+}
 pub(crate) fn approve(s: &mut Session, p: &Value) -> Result<Value> {
     decide(s, p, true)
 }
