@@ -448,4 +448,3 @@ the command.
 This adds no persisted field or extension migration. The existing writer floor,
 reserved v11, upstream schema and craft-libs revision stay unchanged. The
 existing Unix-only managed-file lease policy also stays unchanged.
-

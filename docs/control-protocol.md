@@ -291,3 +291,16 @@ The bounded receipt names the affected native pieces; policy/carrier annotations
 are attached in the guarded host batch. The command clones/checks and journals
 one Undo entry, and refuses unproved rich/transition profiles before publication.
 No project format or upstream schema number changes.
+
+## Superseding a Poema finish
+
+`poema.clearHeld {"sequence": <native item id>}` clears only the live pending
+finish pointer on a Poema sequence. The immutable candidate stays in native
+history. A missing Poema identity or candidate archive refuses the command.
+When no pointer is pending, it returns `changed: false`.
+
+The MV publisher includes this operation with the new cut and version in one
+`agent.previewProject` batch, followed by `agent.commitPreview`. Discarding the
+preview or rejecting a later operation preserves the old cut and pointer; one
+owned Undo after commit restores both. The command adds no file-format field,
+changes no ordinary sequence default, and grants no file access.
