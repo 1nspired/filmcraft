@@ -434,3 +434,18 @@ retains editorial metadata. Save/open/copy keep the existing Unix file lease;
 non-Unix save/copy/autosave refuse before any write. Ordinary empty-map projects
 retain their existing ownership behavior. The synthetic ownership test runs on
 every platform, asserting the intended lease or refusal without a cfg skip.
+
+## Superseding a pending music-video finish
+
+`poema.clearHeld` clears the live pending-finish pointer inside a checked native
+batch, without deleting its immutable candidate archive. A direct replacement
+finish includes it in the same preview and commit as the new cut/version, so
+one Undo restores both the standing cut and its prior pending pointer. Invalid
+aliases, a missing candidate archive and a rejected later operation retain the
+original state. An ordinary sequence without Poema editorial identity refuses
+the command.
+
+This adds no persisted field or extension migration. The existing writer floor,
+reserved v11, upstream schema and craft-libs revision stay unchanged. The
+existing Unix-only managed-file lease policy also stays unchanged.
+
