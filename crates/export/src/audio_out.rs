@@ -34,6 +34,9 @@ pub struct LoudnessReport {
 
 pub(crate) struct AudioOut {
     project: Arc<Project>,
+    /// Measuring, cache fallback and delivery belong to this export. Other
+    /// consumers may use the same clip ids without donating effect history.
+    effects: filmcraft_render::AudioRenderCache,
     /// The sequence with the output sample rate.
     seq: Sequence,
     pub sr: u32,
@@ -79,6 +82,7 @@ impl AudioOut {
         let latency = limiter.as_ref().map(|l| l.latency() as i64).unwrap_or(0);
         Ok(AudioOut {
             project,
+            effects: Default::default(),
             seq,
             sr,
             channels: r.channels as usize,
@@ -229,6 +233,19 @@ impl AudioOut {
 
     /// [`Self::mix`] straight from the sequence.
     fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+        struct OwnedSources<'a> {
+            inner: &'a dyn SourceProvider,
+            effects: &'a filmcraft_render::AudioRenderCache,
+        }
+        impl SourceProvider for OwnedSources<'_> {
+            fn source(&self, item: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
+                self.inner.source(item)
+            }
+            fn audio_cache(&self) -> Option<&filmcraft_render::AudioRenderCache> {
+                Some(self.effects)
+            }
+        }
+        let sources = OwnedSources { inner: sources, effects: &self.effects };
         let real = (self.end - pos).clamp(0, n as i64) as usize;
         let out_ch = if self.channels == 6 { 6 } else { 2 };
         let mut st = if real > 0 {
@@ -238,7 +255,7 @@ impl AudioOut {
                 &self.seq,
                 pos,
                 real,
-                sources,
+                &sources,
                 layout,
                 filmcraft_audio_dsp::channels::Mixdown::FrontRear,
             )
