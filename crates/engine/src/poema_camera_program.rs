@@ -7,11 +7,13 @@ use filmcraft_project::{ClipId, Project, TrackId, TrackKind};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const KEY: &str = "poema.cameraProgram.v1";
 const BIND: &str = "poema.bindCameraProgram";
 const OFFSET: &str = "poema.offsetCameraProgram";
+const MIGRATE: &str = "poema.materializeCameraProgram";
 const MICRO: i64 = 254016;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -177,6 +179,56 @@ fn validate(project: &Project, sequence: filmcraft_project::ItemId, program: &Pr
     Ok(())
 }
 
+/// Convert the checked legacy presentation into independent physical audio.
+/// Geometry, source ranges and carriers come only from the native project.
+/// The host's guarded project transaction adds canonical links/editorial
+/// receipts before publishing this private clone; it cannot supply a cut.
+pub(crate) fn materialize(s: &mut Session, params: &Value) -> Result<Value> {
+    if params.as_object().is_none_or(|p| !p.is_empty()) {
+        return Err(bad(MIGRATE, "camera migration takes no replacement state"));
+    }
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let program = read(&s.project, sequence)?;
+    validate(&s.project, sequence, &program)?;
+    s.edit("Materialize camera-program sound", move |p, _| {
+        let program = read(p, sequence)?;
+        validate(p, sequence, &program)?;
+        let q = p.sequence(sequence).ok_or(EngineError::NoSequence)?;
+        if q.all_tracks().any(|t| t.locked) || program.components.iter().any(|entry| entry.conform_residual != "0") {
+            return Err(bad(MIGRATE, "camera migration needs unlocked lanes and exact component relationships"));
+        }
+        let mut used: BTreeSet<_> = q.all_tracks().flat_map(|t| t.items.iter()).filter_map(|c| c.identity.as_ref().map(|i| i.id.clone())).collect();
+        let mut aliases = BTreeMap::new();
+        let mut dropped = BTreeSet::new();
+        for entry in program.components.iter().filter(|e| e.virtual_component) {
+            let (_, picture) = q.find_item(ClipId(entry.picture)).ok_or_else(|| bad(MIGRATE, "camera picture is missing"))?;
+            if !picture.enabled {
+                dropped.insert(entry.sound);
+                continue;
+            }
+            let picture_id = &picture.identity.as_ref().ok_or_else(|| bad(MIGRATE, "camera picture lost its carrier"))?.id;
+            let digest = format!("{:x}", Sha256::digest(picture_id.as_bytes()));
+            let alias = format!("a_{}", &digest[..20]);
+            if !used.insert(alias.clone()) {
+                return Err(bad(MIGRATE, "materialized camera identity collides"));
+            }
+            aliases.insert(entry.sound, alias);
+        }
+        let q = p.sequence_mut(sequence).ok_or(EngineError::NoSequence)?;
+        for track in &mut q.audio_tracks {
+            track.items.retain(|c| !dropped.contains(&c.id.0));
+            for sound in &mut track.items {
+                if let Some(alias) = aliases.get(&sound.id.0) {
+                    sound.identity.as_mut().ok_or_else(|| bad(MIGRATE, "camera sound lost its carrier"))?.id.clone_from(alias);
+                }
+            }
+        }
+        q.check().map_err(|e| bad(MIGRATE, e))?;
+        p.item_mut(sequence).ok_or(EngineError::NoSequence)?.metadata.remove(KEY);
+        Ok(json!({"aliases":aliases,"dropped":dropped}))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +384,47 @@ mod tests {
         let residual = tick(&program.components[0].conform_residual).unwrap().0.unsigned_abs();
         assert!(residual > rate.tick_of(1).0 as u64 / 2);
         assert!(residual <= rate.tick_of(1).0 as u64);
+    }
+    #[test]
+    fn materialized_camera_names_are_deterministic_without_changing_clocks_or_carriers() {
+        let (mut s, q, v, a, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let result = s.execute(MIGRATE, json!({})).unwrap();
+        let sound = &s.project.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1;
+        assert_eq!(sound.identity.as_ref().unwrap().id, "a_cdfdee8447ac48e3d323");
+        assert_eq!(result["dropped"], json!([]));
+        let mut expected = before.sequence(q).unwrap().clone();
+        expected.find_item_mut(ClipId(a)).unwrap().1.identity.as_mut().unwrap().id.clone_from(&sound.identity.as_ref().unwrap().id);
+        assert_eq!(&expected, s.project.sequence(q).unwrap());
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert!(!s.project.item(q).unwrap().metadata.contains_key(KEY));
+        assert_eq!(s.project.sequence(q).unwrap().find_item(ClipId(v)).unwrap(), before.sequence(q).unwrap().find_item(ClipId(v)).unwrap());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
+    }
+    #[test]
+    fn disabled_virtual_camera_sound_is_removed_but_a_hostile_migration_has_no_prefix() {
+        let (mut s, q, v, a, binding) = fixture();
+        let native = Arc::make_mut(&mut s.project).sequence_mut(q).unwrap();
+        native.find_item_mut(ClipId(v)).unwrap().1.enabled = false;
+        native.find_item_mut(ClipId(a)).unwrap().1.enabled = false;
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        for params in [json!({"timeline":{}}), Value::Null, json!({"aliases":{}})] {
+            assert!(s.execute(MIGRATE, params).is_err());
+            assert!(Arc::ptr_eq(&before, &s.project));
+            assert_eq!(s.history.undo.len(), depth);
+        }
+        let result = s.execute(MIGRATE, json!({})).unwrap();
+        assert_eq!(result["dropped"], json!([a]));
+        assert!(s.project.sequence(q).unwrap().find_item(ClipId(a)).is_none());
+        assert_eq!(s.project.sequence(q).unwrap().find_item(ClipId(v)).unwrap(), before.sequence(q).unwrap().find_item(ClipId(v)).unwrap());
+        assert_eq!(s.history.undo.len(), depth + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.project));
     }
 }
 /// Bind already placed native components. No replacement cut or numeric clip
