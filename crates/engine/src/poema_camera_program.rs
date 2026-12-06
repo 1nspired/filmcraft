@@ -286,7 +286,7 @@ mod tests {
     }
     #[test]
     fn camera_binding_refuses_clock_mismatch_or_duplicate_sound_without_a_prefix() {
-        for mutation in ["clock", "duplicate", "mute", "foreign"] {
+        for mutation in ["clock", "duplicate", "mute", "foreign", "receipt"] {
             let (mut s, q, _, a, mut binding) = fixture();
             match mutation {
                 "clock" => Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().find_item_mut(ClipId(a)).unwrap().1.start = Tick(1),
@@ -295,6 +295,7 @@ mod tests {
                     binding["components"].as_array_mut().unwrap().push(entry);
                 }
                 "mute" => binding["components"][0]["hostMuted"] = json!(true),
+                "receipt" => binding["receipts"] = json!([{"id":"invented"}]),
                 _ => binding["components"][0]["picture"] = json!(u64::MAX),
             }
             let before = s.project.clone();
@@ -310,8 +311,13 @@ mod tests {
 pub(crate) fn bind(s: &mut Session, params: &Value) -> Result<Value> {
     let mut program: Program = serde_json::from_value(params.clone()).map_err(|e| bad(BIND, e.to_string()))?;
     let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    if s.project.item(sequence).is_some_and(|i| i.metadata.contains_key(KEY)) || program.receipts.len() > 256 {
-        return Err(bad(BIND, "camera program is already bound or exceeds its receipt bound"));
+    if s.project.item(sequence).is_some_and(|i| i.metadata.contains_key(KEY))
+        || program.schema != 1
+        || program.components.is_empty()
+        || program.components.len() > 256
+        || !program.receipts.is_empty()
+    {
+        return Err(bad(BIND, "camera import needs an unbound, bounded program without unproved saved receipts"));
     }
     let q = s.project.sequence(sequence).ok_or(EngineError::NoSequence)?;
     for entry in &mut program.components {

@@ -9,6 +9,9 @@ refuses. Files without this feature retain their prior writer version. The
 v7 floor, reserved v11, v12 audio auditions, v13 trips, Unix lease restriction
 and upstream schema/craft-libs numbers remain unchanged. This family is not
 qualified until its import, Undo, persistence and render proofs pass.
+The existing audio-audition hostile future-version input advances v14 to v15;
+every refusal assertion stays unchanged. A separate codec test preserves
+current and archived-only camera bindings and rejects a v13 downgrade.
 
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
