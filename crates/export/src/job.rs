@@ -465,6 +465,11 @@ impl Exporter {
         }
         let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
+        // Poema's sequence and sample clocks must survive the movie edit list.
+        // The ordinary writer retains its upstream 1000-unit movie clock.
+        if self.project.item(self.seq).is_some_and(|item| item.metadata.contains_key("poema.editorial.v1")) {
+            opts.movie_timescale = poema_movie_clock(self.venc.timescale(), self.audio.as_ref().map(|a| a.sr))?;
+        }
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
@@ -710,11 +715,37 @@ impl Exporter {
     }
 }
 
+fn poema_movie_clock(video: u32, audio: Option<u32>) -> Result<u32> {
+    let sound = audio.unwrap_or(video);
+    if video == 0 || sound == 0 {
+        return Err(ExportError::Unsupported("Poema export needs positive movie clocks".into()));
+    }
+    let (mut a, mut b) = (video, sound);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    u32::try_from(u64::from(video / a) * u64::from(sound))
+        .map_err(|_| ExportError::Unsupported("Poema export movie clock exceeds the container's supported range".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn poema_movie_clock_keeps_video_and_sample_units_exact_and_refuses_overflow() {
+        for (video, sound) in [(24, 48000), (24000, 48000), (60000, 48000), (30000, 44100), (60000, 96000)] {
+            let clock = poema_movie_clock(video, Some(sound)).unwrap();
+            assert_eq!(clock % video, 0);
+            assert_eq!(clock % sound, 0);
+            assert!(clock >= video && clock >= sound);
+        }
+        assert!(poema_movie_clock(u32::MAX, Some(u32::MAX - 1)).is_err());
+        assert!(poema_movie_clock(0, Some(48000)).is_err());
+        assert!(poema_movie_clock(24000, Some(0)).is_err());
+    }
 
     /// A factory that answers as it is told, so the walk can be exercised without a driver.
     fn factory(answer: fn(Format, u32, u32, FrameRate, &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>>) -> EncoderFactory {

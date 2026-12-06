@@ -42,6 +42,47 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
     (Arc::new(p), seq, m)
 }
 
+// Own generated red/tone; this exercises the real H264/AAC muxer, not a
+// constant-only option check. Fractional-rate edit durations lost half a
+// millisecond with the default movie clock. The small multi-rate export may
+// take over one second because it encodes and parses both ordinary/owned files.
+#[test]
+fn poema_movie_edits_keep_exact_fractional_frame_duration_and_ordinary_clock_stays_upstream() {
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_59_94] {
+        for managed in [false, true] {
+            let (mut project, sequence, media) = project();
+            let p = Arc::make_mut(&mut project);
+            p.sequence_mut(sequence).unwrap().settings.frame_rate = rate;
+            if managed {
+                p.item_mut(sequence).unwrap().metadata.insert("poema.editorial.v1".into(), "{}".into());
+            }
+            let frames = if rate == FrameRate::FPS_59_94 { 30 } else { 12 };
+            let output = tmp(&format!("poema-clock-{}-{managed}.mp4", rate.num));
+            let settings = ExportSettings {
+                format: Format::H264,
+                path: output.clone(),
+                range: Some(TimeRange::new(Tick::ZERO, rate.tick_of(frames))),
+                hardware_encoding: HardwareEncoding::Off,
+                ..Default::default()
+            };
+            let result = export(&project, sequence, &settings, &media, &Progress::default()).unwrap();
+            assert_eq!(result.frames, frames as u64);
+            let bytes: Arc<[u8]> = std::fs::read(output).unwrap().into();
+            let file = filmcraft_isobmff::open(bytes).unwrap();
+            let video = &file.tracks[file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap()];
+            assert_eq!(video.samples.len(), frames as usize);
+            if managed {
+                assert_eq!(i128::from(file.timescale) % i128::from(rate.num), 0);
+                assert_eq!(file.timescale % 48000, 0);
+                let edit = &video.edits[0];
+                assert_eq!(i128::from(edit.segment_duration) * i128::from(rate.num), i128::from(frames) * i128::from(rate.den) * i128::from(file.timescale));
+            } else {
+                assert_eq!(file.timescale, 1000, "the ordinary writer keeps its upstream movie clock");
+            }
+        }
+    }
+}
+
 fn tmp(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("fc-export-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();

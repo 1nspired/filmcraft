@@ -1,0 +1,18 @@
+# Poema range export clock
+
+The normal movie writer keeps its upstream 1000-unit clock. A sequence bearing
+`poema.editorial.v1` uses a checked least common multiple of the encoder's
+video timescale and the output audio sample rate. Its movie edit list can
+then express every frame and sample without millisecond truncation. An
+unrepresentable clock returns an error rather than choosing a rounded clock.
+
+This is export metadata. It adds no project field, extension version, renderer
+mode, schema migration or dependency change. The upstream format and ordinary
+export defaults stay unchanged. The real H264/AAC mux regression uses our own
+generated red/tone fixture and checks actual edit durations at 24, 23.976 and
+59.94, alongside ordinary files retaining the upstream clock.
+
+For exactly one frame, the Poema chapter publisher asks for FilmCraft's existing
+intra-only H264 setting. A configured B-frame delay on that one-frame stream
+otherwise creates an edit list that trims its only picture to zero duration.
+No source or sequence clock is moved, and the ordinary encoder is unchanged.
