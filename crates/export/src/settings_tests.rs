@@ -2069,3 +2069,104 @@ fn gif_output_goes_through_the_reserved_handle_and_a_displaced_path_is_an_error(
     assert!(export(&p, seq, &settings, &m, &Progress::default()).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"decoy", "the replaced entry must not be written");
 }
+
+// Original synthetic cache-ownership fixtures by @1nspired. Both projects use
+// the same native ids and metadata, but one source is genuinely silent.
+type OwnedAudioFixture = (Arc<Project>, ItemId, SourceMap, Arc<std::sync::atomic::AtomicUsize>);
+struct SilentCacheSource(filmcraft_media::SharedSource);
+impl MediaSource for SilentCacheSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, _: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.0; frames]; 2] })
+    }
+}
+fn owned_audio_fixture(track_insert: bool, silent: bool) -> OwnedAudioFixture {
+    let (mut project, sequence, mut sources, reads) = store_fixture();
+    if track_insert {
+        let track = &mut Arc::make_mut(&mut project).sequence_mut(sequence).unwrap().audio_tracks[0];
+        track.items[0].effects.retain(|e| e.effect != "studio_reverb");
+        track.effects.push(filmcraft_project::find_effect("studio_reverb").unwrap().instance());
+    }
+    if silent {
+        for source in sources.0.values_mut() {
+            *source = Arc::new(SilentCacheSource(source.clone()));
+        }
+    }
+    (project, sequence, sources, reads)
+}
+fn append_audio(out: &mut Vec<Vec<f32>>, next: Vec<Vec<f32>>) {
+    out.resize(next.len(), Vec::new());
+    for (out, next) in out.iter_mut().zip(next) {
+        out.extend(next);
+    }
+}
+fn interleaved_audio_ownership(track_insert: bool) {
+    let sounding = owned_audio_fixture(track_insert, false);
+    let silent = owned_audio_fixture(track_insert, true);
+    // Equal project-local ids and equal mixer signatures are intentional.
+    assert_eq!(sounding.1, silent.1);
+    assert_eq!(sounding.0.sequence(sounding.1).unwrap(), silent.0.sequence(silent.1).unwrap());
+    let settings = ExportSettings::default();
+    let mut reference = audio_out::AudioOut::new(sounding.0.clone(), sounding.1, &settings, store_range()).unwrap();
+    let reference = reference.rest(&sounding.2).unwrap();
+    let mut a = audio_out::AudioOut::new(sounding.0.clone(), sounding.1, &settings, store_range()).unwrap();
+    let mut b = audio_out::AudioOut::new(silent.0.clone(), silent.1, &settings, store_range()).unwrap();
+    let mut actual = Vec::new();
+    let mut quiet = Vec::new();
+    // A's continuation is inserted before B's. Without ownership, B takes
+    // A's state on its next pull even though its own source is silence.
+    append_audio(&mut actual, a.pull(48_000, &sounding.2).unwrap());
+    append_audio(&mut quiet, b.pull(48_000, &silent.2).unwrap());
+    for end in [96_000, 144_000, 168_000] {
+        append_audio(&mut quiet, b.pull(end, &silent.2).unwrap());
+        append_audio(&mut actual, a.pull(end, &sounding.2).unwrap());
+    }
+    assert!(quiet.iter().flatten().all(|x| x.to_bits() == 0), "another project's reverb cannot make silence audible");
+    assert_eq!(planar_bits(&actual), planar_bits(&reference), "interleaving cannot change the independently isolated export");
+    assert!(reference.iter().flatten().any(|x| x.abs() > 0.01));
+}
+#[test]
+fn owned_export_clip_effects_do_not_borrow_another_sources_history() {
+    interleaved_audio_ownership(false);
+}
+#[test]
+fn owned_export_parallel_mixer_inserts_do_not_borrow_another_sources_history() {
+    interleaved_audio_ownership(true);
+}
+#[test]
+fn owned_export_measure_rewind_and_store_fallback_are_bit_identical() {
+    for track_insert in [false, true] {
+        for channels in [1, 2] {
+            let f = owned_audio_fixture(track_insert, false);
+            let settings = loudness_settings(channels);
+            let reference = export_audio(&f, &settings, None, audio_out::AudioOut::disable_store, || {});
+            for mode in ["cached", "cannot-make", "cannot-read"] {
+                let scratch = Scratch::new(&format!("owned-store-{track_insert}-{channels}-{mode}"));
+                let blocked = scratch.0.join("not-a-directory");
+                std::fs::write(&blocked, b"own synthetic blocker").unwrap();
+                let actual = export_audio(
+                    &f,
+                    &settings,
+                    Some(173),
+                    |audio| audio.set_store_dir(if mode == "cannot-make" { blocked.clone() } else { scratch.0.clone() }),
+                    || {
+                        if mode == "cannot-read" {
+                            let files = files_of(&scratch.0).into_iter().filter(|f| f != &blocked).collect::<Vec<_>>();
+                            assert_eq!(files.len(), 1);
+                            std::fs::write(&files[0], b"short own synthetic store").unwrap();
+                        }
+                        // Unrelated real exports occupy the same native ids
+                        // between measurement and delivery, in both FX layers.
+                        interleaved_audio_ownership(!track_insert);
+                    },
+                );
+                assert_eq!(planar_bits(&actual), planar_bits(&reference), "{track_insert}/{channels}/{mode}");
+            }
+        }
+    }
+}
