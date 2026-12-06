@@ -206,6 +206,7 @@ fn allowed(id: &str) -> bool {
             | "poema.materializeCameraProgram"
             | "poema.offsetCameraProgram"
             | "poema.reframePicture"
+            | "poema.initializePictureLayout"
             | "poema.setPictureFrame"
             | "poema.beatOverlays"
             | "poema.audioCrossfade"
@@ -521,6 +522,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
         spec("poema.trimComponents", "Trim Edit", crate::poema_linked_trim::apply, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
+        spec("poema.initializePictureLayout", "Initialize picture layout", crate::poema_framing::initialize, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
         spec("poema.beatOverlays", "Conform beat overlay edges", crate::poema_beat_overlays::apply, true),
         spec("poema.audioCrossfade", "Set audio crossfade", crate::poema_audio_crossfades::set, true),
