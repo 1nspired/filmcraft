@@ -158,7 +158,10 @@ fn validate(project: &Project, sequence: filmcraft_project::ItemId, program: &Pr
         } else {
             let wanted = settled(i128::from(picture.start.0) + i128::from(offset.0) + i128::from(sync.0), q.settings.frame_rate)?;
             let residual = tick(&entry.conform_residual)?;
-            if residual.0.unsigned_abs() > (q.settings.frame_rate.tick_of(1).0 as u64 / 2 + MICRO as u64)
+            // Each imported edge moves at most half a frame. Their relative
+            // relationship can therefore move by one frame; no edge is moved
+            // here and the saved link/sync intent remains exact.
+            if residual.0.unsigned_abs() > (q.settings.frame_rate.tick_of(1).0 as u64 + MICRO as u64)
                 || i128::from(sound.start.0) != i128::from(wanted.0) + i128::from(residual.0)
             {
                 return Err(bad(BIND, "camera sound changed outside its checked native relationship"));
@@ -304,6 +307,31 @@ mod tests {
             assert_eq!(s.project, before);
             assert_eq!(s.history.undo.len(), depth);
         }
+    }
+    #[test]
+    fn independent_edge_conform_keeps_link_intent_with_one_frame_relationship_residual() {
+        let (mut s, sequence, picture, sound, mut binding) = fixture();
+        let rate = FrameRate::FPS_59_94;
+        let saved_picture = Tick(1_011_000 * MICRO);
+        let saved_sound = Tick(1_021_000 * MICRO);
+        let picture_edge = rate.snap_nearest(saved_picture);
+        let sound_edge = rate.snap_nearest(saved_sound);
+        assert!((picture_edge.0 - saved_picture.0).unsigned_abs() <= rate.tick_of(1).0 as u64 / 2);
+        assert!((sound_edge.0 - saved_sound.0).unsigned_abs() <= rate.tick_of(1).0 as u64 / 2);
+        let q = Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap();
+        q.settings.frame_rate = rate;
+        q.find_item_mut(ClipId(picture)).unwrap().1.start = picture_edge;
+        q.find_item_mut(ClipId(sound)).unwrap().1.start = sound_edge;
+        binding["components"][0]["virtualComponent"] = json!(false);
+        binding["components"][0]["linkOffset"] = json!((10_000 * MICRO).to_string());
+        let before = s.project.clone();
+        s.execute(BIND, binding).unwrap();
+        assert_eq!(s.project.sequence(sequence), before.sequence(sequence));
+        let program = read(&s.project, sequence).unwrap();
+        assert_eq!(program.components[0].link_offset.as_deref(), Some("2540160000"));
+        let residual = tick(&program.components[0].conform_residual).unwrap().0.unsigned_abs();
+        assert!(residual > rate.tick_of(1).0 as u64 / 2);
+        assert!(residual <= rate.tick_of(1).0 as u64);
     }
 }
 /// Bind already placed native components. No replacement cut or numeric clip
