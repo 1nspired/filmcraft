@@ -20,6 +20,8 @@ pub use audio_crossfades::{AudioCrossfade, CrossfadeSide};
 mod program_transitions;
 pub use program_transitions::ProgramTransition;
 mod poema_audio_sync;
+mod poema_walk;
+pub use poema_walk::{validate_walk_state, validate_walk_text};
 mod sequence_history;
 pub use clip_identity::{ClipIdentity, HandoffSpan};
 pub use poema_audio_sync::{AudioSyncCandidate, AudioSyncState, validate_audio_sync_state};

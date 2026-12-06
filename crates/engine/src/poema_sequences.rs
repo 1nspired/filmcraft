@@ -159,7 +159,7 @@ pub(crate) fn record(s: &mut Session, params: &Value) -> Result<Value> {
     const CMD: &str = "poema.setSequenceRecord";
     crate::project_owner::writable(s)?;
     bounded(params, CMD)?;
-    let r: RecordRequest = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut r: RecordRequest = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     if !identifier(&r.project_id)
         || !identifier(&r.sequence_id)
         || r.props.len() > 64
@@ -188,6 +188,16 @@ pub(crate) fn record(s: &mut Session, params: &Value) -> Result<Value> {
     {
         return Err(bad(CMD, "sequence record must match its native editorial identity"));
     }
+    if let Some(raw) = item.metadata.get(WALK_KEY) {
+        let state: Value = serde_json::from_str(raw).map_err(|e| bad(CMD, e.to_string()))?;
+        if let Some(style) = r.props.get_mut("style").and_then(Value::as_object_mut) {
+            if let Some(walk) = style.remove("walk") {
+                if walk != state["walk"] {
+                    return Err(bad(CMD, "trip state must change through poema.setWalkState"));
+                }
+            }
+        }
+    }
     let titled = editorial.get("fields").and_then(Value::as_array).is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("name")));
     if titled != r.document_title.is_some() {
         return Err(bad(CMD, "documentTitle must match the declared document presentation fields"));
@@ -209,6 +219,43 @@ pub(crate) fn record(s: &mut Session, params: &Value) -> Result<Value> {
         if let Some(name) = r.name {
             item.name = name;
         }
+        Ok(())
+    })?;
+    Ok(json!({"changed":true}))
+}
+
+// Operational trip state is native/Undo-owned, but it is not the immutable
+// picture/sound cut. Like the held pointer, it cannot invalidate an archived
+// cut merely because the editor opened the next department.
+pub(crate) const WALK_KEY: &str = "poema.walk.v1";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WalkRequest {
+    sequence: u64,
+    project_id: String,
+    sequence_id: String,
+    walk: Value,
+}
+pub(crate) fn walk(s: &mut Session, params: &Value) -> Result<Value> {
+    const CMD: &str = "poema.setWalkState";
+    crate::project_owner::writable(s)?;
+    bounded(params, CMD)?;
+    let r: WalkRequest = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    let id = ItemId(r.sequence);
+    let item = s.project.item(id).filter(|i| matches!(i.kind, ItemKind::Sequence(_))).ok_or_else(|| bad(CMD, "target is not a sequence"))?;
+    let meta: Value = serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(CMD, "native editorial identity is missing"))?)
+        .map_err(|e| bad(CMD, e.to_string()))?;
+    if !identifier(&r.project_id) || !identifier(&r.sequence_id) || meta["project_id"] != r.project_id || meta["sequence_id"] != r.sequence_id {
+        return Err(bad(CMD, "trip must match its native editorial identity"));
+    }
+    let text =
+        serde_json::to_string(&json!({"schema":1,"project_id":r.project_id,"sequence_id":r.sequence_id,"walk":r.walk})).map_err(|e| bad(CMD, e.to_string()))?;
+    filmcraft_project::validate_walk_text(&text).map_err(|e| bad(CMD, e))?;
+    if item.metadata.get(WALK_KEY) == Some(&text) {
+        return Ok(json!({"changed":false}));
+    }
+    s.edit("Set Poema trip state", move |project, _| {
+        project.item_mut(id).ok_or_else(|| bad(CMD, "native trip sequence disappeared"))?.metadata.insert(WALK_KEY.into(), text);
         Ok(())
     })?;
     Ok(json!({"changed":true}))

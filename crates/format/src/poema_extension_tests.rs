@@ -27,7 +27,7 @@ fn current_and_archive_only_audio_auditions_require_v12_and_roundtrip_exactly() 
         let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(wire["project"].get("poema_audio_sync").is_none());
         assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
-        for old in [7, 10, 11, 13] {
+        for old in [7, 10, 11, 14] {
             wire["poema_extension"]["version"] = serde_json::json!(old);
             assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "mislabeled version {old}");
         }
@@ -520,4 +520,30 @@ fn native_fit_pick_receipts_use_only_their_own_extension_and_refuse_old_numberin
     mislabeled["poema_extension"]["version"] = serde_json::json!(9);
     let error = decode(&serde_json::to_vec(&mislabeled).unwrap()).unwrap_err().to_string();
     assert!(error.contains("fit-pick receipts require Poema extension version 10"), "{error}");
+}
+
+#[test]
+fn trip_state_is_required_in_current_and_archive_only_files_and_never_accepted_by_older_readers() {
+    let (mut p, mut history) = fixture();
+    let id = p.sequences().next().unwrap().id;
+    let meta: Value = serde_json::from_str(&p.item(id).unwrap().metadata["poema.editorial.v1"]).unwrap();
+    let state = serde_json::json!({"schema":1,"project_id":meta["project_id"],"sequence_id":meta["sequence_id"],"walk":{"stops":[{"label":"Own section","status":"passed"}],"cursor":1,"done":true,"flagged":0,"tally":{"uses":{},"names":{},"spans":[],"story_tod":null}}});
+    p.item_mut(id).unwrap().metadata.insert("poema.walk.v1".into(), state.to_string());
+    for versions in history.versions.values_mut() {
+        for v in versions.values_mut() {
+            Arc::make_mut(v).snapshot = Arc::new(p.clone());
+        }
+    }
+    for live in [p.clone(), fixture().0] {
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        wire["poema_extension"]["version"] = serde_json::json!(12);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 13"));
+    }
+    p.item_mut(id).unwrap().metadata.insert("poema.walk.v1".into(), "{}".into());
+    assert!(try_encode_with_history(&p, None, None, false).is_err());
 }
