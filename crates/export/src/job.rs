@@ -66,7 +66,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, TimeRange};
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
@@ -156,6 +156,7 @@ pub enum Step {
 pub struct Exporter {
     pipe: Arc<Pipeline>,
     settings: ExportSettings,
+    range: TimeRange,
     f0: i64,
     f1: i64,
     /// Next frame to encode.
@@ -173,6 +174,9 @@ pub struct Exporter {
     venc: Box<dyn VideoEncoder>,
     aenc: Option<Box<dyn AudioEncoder>>,
     audio: Option<AudioOut>,
+    /// Poema-only encoded presentation extent, including encoder priming.
+    audio_limit: Option<u64>,
+    audio_written: u64,
     /// The loudness pass ran (or is not needed).
     measured: bool,
     /// The first pass of a two-pass encode is running.
@@ -322,6 +326,7 @@ impl Exporter {
         let measured = !settings.effects.loudness.enabled || audio.is_none();
         Ok(Self {
             pipe,
+            range,
             f0,
             f1,
             next: f0,
@@ -334,6 +339,8 @@ impl Exporter {
             venc,
             aenc,
             audio,
+            audio_limit: None,
+            audio_written: 0,
             measured,
             first_pass: two_pass,
             warnings,
@@ -417,8 +424,11 @@ impl Exporter {
         match self.aenc.as_mut() {
             Some(a) => {
                 for au in a.encode(&buf)? {
-                    mux.write_sample(at, WriteSample { data: &au, duration: a.frame_size(), composition_offset: 0, is_sync: true })
-                        .map_err(|e| ExportError::Io(e.to_string()))?;
+                    let duration = poema_packet_duration(self.audio_limit, &mut self.audio_written, a.frame_size());
+                    if duration > 0 {
+                        mux.write_sample(at, WriteSample { data: &au, duration, composition_offset: 0, is_sync: true })
+                            .map_err(|e| ExportError::Io(e.to_string()))?;
+                    }
                 }
             }
             None => {
@@ -467,7 +477,8 @@ impl Exporter {
         let mut opts = WriterOptions::new(self.brand);
         // Poema's sequence and sample clocks must survive the movie edit list.
         // The ordinary writer retains its upstream 1000-unit movie clock.
-        if self.project.item(self.seq).is_some_and(|item| item.metadata.contains_key("poema.editorial.v1")) {
+        let poema = self.project.item(self.seq).is_some_and(|item| item.metadata.contains_key("poema.editorial.v1"));
+        if poema {
             opts.movie_timescale = poema_movie_clock(self.venc.timescale(), self.audio.as_ref().map(|a| a.sr))?;
         }
         opts.metadata = self.settings.metadata.udta();
@@ -480,6 +491,9 @@ impl Exporter {
             (Some(a), Some(enc)) => {
                 let mut c = TrackConfig::new(enc.sample_entry(), a.sr);
                 c.media_start = Some(enc.priming() as i64);
+                if poema {
+                    self.audio_limit = Some(poema_audio_limit(self.range, a.sr, enc.priming())?);
+                }
                 Some(mux.add_track(c).map_err(|e| ExportError::Io(e.to_string()))?)
             }
             (Some(a), None) => {
@@ -553,7 +567,11 @@ impl Exporter {
         if let (Some(at), Some(a)) = (self.at, self.aenc.as_mut()) {
             let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
             for (au, duration) in a.flush_timed()? {
-                mux.write_sample(at, WriteSample { data: &au, duration, composition_offset: 0, is_sync: true }).map_err(|e| ExportError::Io(e.to_string()))?;
+                let duration = poema_packet_duration(self.audio_limit, &mut self.audio_written, duration);
+                if duration > 0 {
+                    mux.write_sample(at, WriteSample { data: &au, duration, composition_offset: 0, is_sync: true })
+                        .map_err(|e| ExportError::Io(e.to_string()))?;
+                }
             }
             if let Some(entry) = a.final_sample_entry() {
                 mux.set_sample_entry(at, entry).map_err(|e| ExportError::Io(e.to_string()))?;
@@ -713,6 +731,25 @@ impl Exporter {
         }
         Ok(packets)
     }
+}
+
+// A coded AAC frame still contains its codec-sized sample block. Its final
+// presentation duration must stop at the actual PCM range, not padded silence.
+// No limit is installed for an ordinary FilmCraft export.
+fn poema_packet_duration(limit: Option<u64>, written: &mut u64, duration: u32) -> u32 {
+    let Some(limit) = limit else { return duration };
+    let kept = u64::from(duration).min(limit.saturating_sub(*written));
+    *written += kept;
+    kept as u32
+}
+
+fn poema_audio_limit(range: TimeRange, sample_rate: u32, priming: u32) -> Result<u64> {
+    let samples = range.end().to_units_floor(i64::from(sample_rate)) - range.start.to_units_floor(i64::from(sample_rate));
+    u64::try_from(samples)
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| n.checked_add(u64::from(priming)))
+        .ok_or_else(|| ExportError::Unsupported("Poema encoded audio needs a positive bounded sample extent".into()))
 }
 
 fn poema_movie_clock(video: u32, audio: Option<u32>) -> Result<u32> {

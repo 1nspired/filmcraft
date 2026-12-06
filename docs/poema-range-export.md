@@ -16,3 +16,11 @@ For exactly one frame, the Poema chapter publisher asks for FilmCraft's existing
 intra-only H264 setting. A configured B-frame delay on that one-frame stream
 otherwise creates an edit list that trims its only picture to zero duration.
 No source or sequence clock is moved, and the ordinary encoder is unchanged.
+
+For Poema-managed AAC exports, the muxer caps packet presentation durations at
+the actual PCM sample range plus the encoder's existing priming. The last
+coded block can contain padding; that padding does not extend the movie. The
+PCM, encoder, compressed block contents and first-sample origin stay unchanged.
+Ordinary AAC exports retain their upstream packet durations. A real one-frame
+range at each rate proves the audio edit, media and container duration against
+independently computed absolute sample edges, alongside the ordinary path.
