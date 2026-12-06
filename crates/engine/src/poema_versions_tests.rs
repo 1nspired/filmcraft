@@ -1095,3 +1095,166 @@ fn trip_state_cannot_advance_behind_a_pending_finish_that_would_restore_its_olde
     assert_eq!(s.sequence_history, history);
     assert_eq!(s.history.undo.len(), depth);
 }
+
+// Original synthetic sequence-filing cases by @1nspired. They use the engine's
+// own guarded commands, essential archive and Undo, with no media or OS timers.
+fn filing_session() -> Session {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.setSequenceRecord", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","props":{"bin":"b_reels","superseded":true,"style":{"own":true},"created":"synthetic"}})).unwrap();
+    s
+}
+fn file(s: &mut Session, bin: &str) -> Value {
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.fileSequence", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":bin})).unwrap()
+}
+fn record_of(s: &Session) -> Value {
+    serde_json::from_str(&s.project.item(s.state.active_sequence.unwrap()).unwrap().metadata[crate::poema_sequences::RECORD_KEY]).unwrap()
+}
+#[test]
+fn filing_keeps_immutable_archive_hashes_and_still_allows_the_next_checked_cut() {
+    let mut s = filing_session();
+    hold(&mut s);
+    decision(&mut s, "agent.discardHeld");
+    let id = s.state.active_sequence.unwrap();
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    assert_eq!(file(&mut s, "b_mom_ceremony")["changed"], true);
+    assert_eq!(s.project.sequence(id), before.sequence(id));
+    assert_eq!(record_of(&s)["props"], json!({"bin":"b_mom_ceremony","style":{"own":true},"created":"synthetic"}));
+    assert_eq!(s.sequence_history, archive);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let quiet = s.project.clone();
+    let revision = s.revision;
+    assert_eq!(file(&mut s, "b_mom_ceremony")["changed"], false);
+    assert!(Arc::ptr_eq(&s.project, &quiet));
+    assert_eq!(s.revision, revision);
+    let (_, preview) = prepare(&mut s);
+    s.execute("agent.discardPreview", json!({"preview":preview["preview"]})).unwrap();
+    // The archived publication gate is stricter than an ordinary preview.
+    let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = json!(3);
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let preview=s.execute("agent.previewProject",json!({"token":basis["token"],"archiveScopes":[id.0],"scopes":[{"sequence":id.0,"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]}]})).unwrap();
+    s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).unwrap();
+    for (version, old) in &archive.versions["p_versions|q_original"] {
+        assert_eq!(&s.sequence_history.versions["p_versions|q_original"][version], old);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, quiet);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+#[test]
+fn filing_a_held_cut_keeps_its_receipt_and_cut_while_approval_keeps_current_filing() {
+    for approve in [false, true] {
+        let mut s = filing_session();
+        let original = s.active_sequence().unwrap().clone();
+        hold(&mut s);
+        let id = s.state.active_sequence.unwrap();
+        let before = s.project.clone();
+        let archive = s.sequence_history.clone();
+        let old_pending: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[poema_versions::HELD]).unwrap();
+        file(&mut s, "b_mom_ceremony");
+        let filed = s.project.clone();
+        let pending: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[poema_versions::HELD]).unwrap();
+        assert_ne!(pending["base"], old_pending["base"]);
+        assert_eq!(pending["base"], poema_versions::signature(&s.project, id).unwrap());
+        assert_eq!(pending["version"], old_pending["version"]);
+        assert_eq!(pending["props"], old_pending["props"]);
+        assert_eq!(s.active_sequence().unwrap(), &original);
+        assert_eq!(s.sequence_history, archive);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let reopened = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(reopened.project, *s.project);
+        assert_eq!(reopened.history, *s.sequence_history);
+        let expected = if approve { archive.versions["p_versions|q_original"][&2].snapshot.sequence(id).unwrap().clone() } else { original.clone() };
+        decision(&mut s, if approve { "agent.approveHeld" } else { "agent.discardHeld" });
+        assert_eq!(s.active_sequence().unwrap(), &expected);
+        assert_eq!(record_of(&s)["props"], json!({"bin":"b_mom_ceremony","style":{"own":true},"created":"synthetic"}));
+        assert_eq!(s.sequence_history, archive);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, filed);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+#[test]
+fn filing_refuses_stale_held_cut_and_hostile_requests_without_changing_project_or_history() {
+    let mut s = filing_session();
+    hold(&mut s);
+    let id = s.state.active_sequence.unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1})).unwrap();
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let revision = s.revision;
+    let depth = s.history.undo.len();
+    for params in [
+        json!({}),
+        json!({"sequence":id.0,"projectId":"p_foreign","sequenceId":"q_original","toBin":"b_reels"}),
+        json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":"../outside"}),
+        json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":"b_socials"}),
+        json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":"b_socials","props":{}}),
+    ] {
+        assert!(s.execute("poema.fileSequence", params).is_err());
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.sequence_history, archive);
+        assert_eq!(s.revision, revision);
+        assert_eq!(s.history.undo.len(), depth);
+    }
+    let mut ordinary = Session::default();
+    ordinary.execute("file.openDemoProject", json!({})).unwrap();
+    let id = ordinary.state.active_sequence.unwrap();
+    let before = ordinary.project.clone();
+    assert!(ordinary.execute("poema.fileSequence", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":"b_socials"})).is_err());
+    assert!(Arc::ptr_eq(&ordinary.project, &before));
+}
+
+#[test]
+fn filing_with_an_invalid_batch_suffix_keeps_the_complete_prior_catalog_and_pending_pointer() {
+    let mut s = filing_session();
+    hold(&mut s);
+    let id = s.state.active_sequence.unwrap();
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let read = s.execute("agent.document", json!({})).unwrap();
+    assert!(s.execute("agent.preview",json!({"token":read["token"],"operations":[{"command":"poema.fileSequence","params":{"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","toBin":"b_socials"}},{"command":"timeline.trim","params":{"clip":u64::MAX,"edge":"out","deltaFrames":-1}}]})).is_err());
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, archive);
+    assert_eq!(s.history.undo.len(), depth);
+}
+
+#[test]
+fn filing_exception_never_accepts_unarchived_sound_style_or_allocator_changes() {
+    for change in ["cut", "style", "allocator"] {
+        let mut s = filing_session();
+        hold(&mut s);
+        decision(&mut s, "agent.discardHeld");
+        let id = s.state.active_sequence.unwrap();
+        file(&mut s, "b_socials");
+        let mut changed = (*s.project).clone();
+        match change {
+            "cut" => changed.sequence_mut(id).unwrap().audio_tracks[0].gain_db = -3.0,
+            "style" => {
+                let item = changed.item_mut(id).unwrap();
+                let mut record: Value = serde_json::from_str(&item.metadata[crate::poema_sequences::RECORD_KEY]).unwrap();
+                record["props"]["style"]["other"] = json!(true);
+                item.metadata.insert(crate::poema_sequences::RECORD_KEY.into(), serde_json::to_string(&record).unwrap());
+            }
+            _ => changed.next_id += 1,
+        }
+        s.project = Arc::new(changed);
+        let before = s.project.clone();
+        let mut next = (*s.project).clone();
+        let item = next.item_mut(id).unwrap();
+        let mut meta: Value = serde_json::from_str(&item.metadata[crate::poema_metadata::KEY]).unwrap();
+        meta["root"]["version"] = json!(3);
+        item.metadata.insert(crate::poema_metadata::KEY.into(), serde_json::to_string(&meta).unwrap());
+        assert!(poema_versions::captured_project(&s, &s.project, &Arc::new(next), &[id]).is_err(), "{change}");
+        assert!(Arc::ptr_eq(&s.project, &before));
+    }
+}

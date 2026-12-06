@@ -463,3 +463,21 @@ Archived snapshots retain their original trip data; future cut publication
 cannot mutate them. Historical cut selection retains the live trip state.
 Current or archive-only trip data requires extension v13; v11 stays reserved.
 No upstream schema/dependency/UI/renderer change. Managed files remain Unix-only.
+
+## Sequence filing and immutable cuts
+
+`poema.fileSequence` changes only the current sequence record's `bin` and,
+when filing into an event, removes `superseded`. The complete action is one
+native edit and Undo. Existing archive snapshots and their full-item signature
+algorithm remain unchanged. Later publication permits only those two catalog
+fields to differ from an independently verified archive; every other field,
+media interpretation, setting and allocator value remains covered by the
+original signature. Historical cut selection retains current catalog filing.
+
+For a pending finish, filing first verifies its exact live base and then updates
+that base in the same native edit. Approval adopts the immutable candidate cut
+while retaining current filing; rejection retains the standing cut and filing.
+An already-diverged base refuses. An archived or held import without a native
+sequence record still needs its bootstrap proof. This adds no persisted field,
+extension migration, renderer, dependency, UI or upstream schema change. The
+v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
