@@ -1000,3 +1000,98 @@ fn superseding_refuses_invalid_or_missing_history_and_a_rejected_batch_keeps_the
     assert_eq!(ordinary.history.undo.len(), depth);
     assert!(ordinary.sequence_history.is_empty());
 }
+
+// Original trip fixtures by @1nspired; no files or client media.
+fn trip_state() -> Value {
+    json!({"stops":[{"status":"pending","label":"Own section"}],"cursor":0,"done":false,"flagged":0,"tally":{"uses":{},"names":{},"spans":[],"story_tod":null}})
+}
+#[test]
+fn trip_bookkeeping_is_undoable_without_rewriting_immutable_cut_versions() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.discardHeld");
+    let archive = s.sequence_history.clone();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let request = json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()});
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let preview = s
+        .execute(
+            "agent.previewProject",
+            json!({"token":basis["token"],"scopes":[{"sequence":id.0,"operations":[{"command":"poema.setWalkState","params":request}]}]}),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.history.undo.len(), depth);
+    let commit = s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).unwrap();
+    assert_eq!(s.sequence_history, archive);
+    assert_eq!(s.project.sequence(id), before.sequence(id));
+    assert_eq!(poema_versions::signature(&s.project, id).unwrap(), poema_versions::signature(&before, id).unwrap());
+    let with_trip = s.project.clone();
+    let info = s.execute("poema.versionInfo", json!({"sequence":id.0})).unwrap();
+    let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = info["nextVersion"].clone();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let next=s.execute("agent.previewProject",json!({"token":basis["token"],"archiveScopes":[id.0],"scopes":[{"sequence":id.0,"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]}]})).unwrap();
+    s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":next["preview"]})).unwrap();
+    for (version, old) in &archive.versions["p_versions|q_original"] {
+        assert_eq!(&s.sequence_history.versions["p_versions|q_original"][version], old);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, with_trip);
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    assert!(s.execute("agent.undo", json!({"token":basis["token"],"commit":commit["commit"]})).unwrap_err().to_string().contains("another owner's history"));
+    assert_eq!(s.project, with_trip);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+#[test]
+fn trip_rejects_foreign_ordinary_and_bad_suffix_without_a_bookkeeping_prefix() {
+    let mut s = session();
+    let id = s.state.active_sequence.unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    for params in [
+        json!({}),
+        json!({"sequence":id.0,"projectId":"p_foreign","sequenceId":"q_original","walk":trip_state()}),
+        json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":{"stops":[],"cursor":0}}),
+    ] {
+        assert!(s.execute("poema.setWalkState", params).is_err());
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    assert!(s.execute("agent.previewProject",json!({"token":basis["token"],"scopes":[{"sequence":id.0,"operations":[{"command":"poema.setWalkState","params":{"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()}},{"command":"timeline.trim","params":{"clip":u64::MAX,"edge":"out","deltaFrames":-1}}]}]})).is_err());
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+    let mut ordinary = Session::default();
+    ordinary.execute("file.openDemoProject", json!({})).unwrap();
+    let id = ordinary.state.active_sequence.unwrap();
+    let before = ordinary.project.clone();
+    assert!(ordinary.execute("poema.setWalkState", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()})).is_err());
+    assert!(Arc::ptr_eq(&ordinary.project, &before));
+}
+
+#[test]
+fn trip_state_cannot_advance_behind_a_pending_finish_that_would_restore_its_older_trip() {
+    let mut s = session();
+    hold(&mut s);
+    let id = s.state.active_sequence.unwrap();
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    assert!(
+        s.execute("poema.setWalkState", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()}))
+            .unwrap_err()
+            .to_string()
+            .contains("pending finish")
+    );
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+}

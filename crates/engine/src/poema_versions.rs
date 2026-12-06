@@ -40,6 +40,7 @@ fn required(project: &Project, sequence: ItemId) -> Result<Address> {
 pub(crate) fn signature(project: &Project, id: ItemId) -> Result<String> {
     let mut item = project.item(id).ok_or_else(|| bad(CMD, "sequence missing"))?.clone();
     item.metadata.remove(HELD);
+    item.metadata.remove(crate::poema_sequences::WALK_KEY);
     // Include media interpretation/settings, but not unrelated sequence edits or UI.
     let media: Vec<_> = project.items.values().filter(|i| !matches!(i.kind, ItemKind::Sequence(_))).collect();
     let bytes =
@@ -688,7 +689,7 @@ pub(crate) fn draft_source(s: &Session, sequence: ItemId, version: u64) -> Resul
     let saved = target.snapshot.item(target.native_sequence).ok_or_else(|| bad(CMD, "archived sequence missing"))?;
     let annotations = |item: &filmcraft_project::ProjectItem| {
         let mut result = item.metadata.clone();
-        for key in [crate::poema_metadata::KEY, crate::poema_sequences::RECORD_KEY, HELD] {
+        for key in [crate::poema_metadata::KEY, crate::poema_sequences::RECORD_KEY, HELD, crate::poema_sequences::WALK_KEY] {
             result.remove(key);
         }
         result
