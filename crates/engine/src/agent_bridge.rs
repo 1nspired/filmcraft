@@ -202,6 +202,8 @@ fn allowed(id: &str) -> bool {
             | "poema.insertComponents"
             | "poema.trimComponents"
             | "poema.setSyncOffset"
+            | "poema.bindCameraProgram"
+            | "poema.offsetCameraProgram"
             | "poema.reframePicture"
             | "poema.setPictureFrame"
             | "poema.beatOverlays"
@@ -505,6 +507,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
         spec("poema.setSyncOffset", "Set linked sound sync offset", crate::poema_components::sync_offset, true),
+        spec("poema.bindCameraProgram", "Bind camera-program components", crate::poema_camera_program::bind, true),
+        spec("poema.offsetCameraProgram", "Set camera scratch offset", crate::poema_camera_program::offset, true),
         spec("poema.exciseRange", "Excise programme range", crate::poema_ranges::excise, true),
         spec("poema.isolateScratch", "Isolate camera scratch", crate::poema_scratch::isolate, true),
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
