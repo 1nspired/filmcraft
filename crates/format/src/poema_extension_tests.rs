@@ -527,6 +527,10 @@ fn trip_state_is_required_in_current_and_archive_only_files_and_never_accepted_b
     let (mut p, mut history) = fixture();
     let id = p.sequences().next().unwrap().id;
     let meta: Value = serde_json::from_str(&p.item(id).unwrap().metadata["poema.editorial.v1"]).unwrap();
+    let mut meta = meta;
+    meta["project_id"] = serde_json::json!("p_fixture");
+    meta["sequence_id"] = serde_json::json!("q_fixture");
+    p.item_mut(id).unwrap().metadata.insert("poema.editorial.v1".into(), meta.to_string());
     let state = serde_json::json!({"schema":1,"project_id":meta["project_id"],"sequence_id":meta["sequence_id"],"walk":{"stops":[{"label":"Own section","status":"passed"}],"cursor":1,"done":true,"flagged":0,"tally":{"uses":{},"names":{},"spans":[],"story_tod":null}}});
     p.item_mut(id).unwrap().metadata.insert("poema.walk.v1".into(), state.to_string());
     for versions in history.versions.values_mut() {

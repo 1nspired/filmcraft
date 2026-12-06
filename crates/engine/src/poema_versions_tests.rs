@@ -1076,3 +1076,22 @@ fn trip_rejects_foreign_ordinary_and_bad_suffix_without_a_bookkeeping_prefix() {
     assert!(ordinary.execute("poema.setWalkState", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()})).is_err());
     assert!(Arc::ptr_eq(&ordinary.project, &before));
 }
+
+#[test]
+fn trip_state_cannot_advance_behind_a_pending_finish_that_would_restore_its_older_trip() {
+    let mut s = session();
+    hold(&mut s);
+    let id = s.state.active_sequence.unwrap();
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    assert!(
+        s.execute("poema.setWalkState", json!({"sequence":id.0,"projectId":"p_versions","sequenceId":"q_original","walk":trip_state()}))
+            .unwrap_err()
+            .to_string()
+            .contains("pending finish")
+    );
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+}

@@ -190,12 +190,11 @@ pub(crate) fn record(s: &mut Session, params: &Value) -> Result<Value> {
     }
     if let Some(raw) = item.metadata.get(WALK_KEY) {
         let state: Value = serde_json::from_str(raw).map_err(|e| bad(CMD, e.to_string()))?;
-        if let Some(style) = r.props.get_mut("style").and_then(Value::as_object_mut) {
-            if let Some(walk) = style.remove("walk") {
-                if walk != state["walk"] {
-                    return Err(bad(CMD, "trip state must change through poema.setWalkState"));
-                }
-            }
+        if let Some(style) = r.props.get_mut("style").and_then(Value::as_object_mut)
+            && let Some(walk) = style.remove("walk")
+            && walk != state["walk"]
+        {
+            return Err(bad(CMD, "trip state must change through poema.setWalkState"));
         }
     }
     let titled = editorial.get("fields").and_then(Value::as_array).is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("name")));
@@ -243,6 +242,9 @@ pub(crate) fn walk(s: &mut Session, params: &Value) -> Result<Value> {
     let r: WalkRequest = serde_json::from_value(params.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     let id = ItemId(r.sequence);
     let item = s.project.item(id).filter(|i| matches!(i.kind, ItemKind::Sequence(_))).ok_or_else(|| bad(CMD, "target is not a sequence"))?;
+    if item.metadata.get(crate::poema_versions::HELD).is_some_and(|raw| raw != "null") {
+        return Err(bad(CMD, "trip changes with a pending finish need their combined proposal proof"));
+    }
     let meta: Value = serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(CMD, "native editorial identity is missing"))?)
         .map_err(|e| bad(CMD, e.to_string()))?;
     if !identifier(&r.project_id) || !identifier(&r.sequence_id) || meta["project_id"] != r.project_id || meta["sequence_id"] != r.sequence_id {
