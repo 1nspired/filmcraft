@@ -114,7 +114,7 @@ fn poema_aac_presentation_stops_at_the_sample_edge_and_ordinary_padding_stays_up
             assert_eq!(video.samples.len(), 1);
             let block = audio.samples[0].duration;
             if managed {
-                let sample_at = |frame: u64| frame * 48000 * u64::from(rate.den) / u64::from(rate.num);
+                let sample_at = |frame: u64| frame * 48000 * u64::try_from(rate.den).unwrap() / u64::try_from(rate.num).unwrap();
                 let samples = sample_at(4) - sample_at(3);
                 let priming = u64::try_from(audio.edits[0].media_time).unwrap();
                 assert_eq!(audio.samples.iter().map(|sample| u64::from(sample.duration)).sum::<u64>(), samples + priming);
