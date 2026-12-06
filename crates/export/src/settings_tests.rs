@@ -2140,31 +2140,40 @@ fn owned_export_parallel_mixer_inserts_do_not_borrow_another_sources_history() {
 }
 #[test]
 fn owned_export_measure_rewind_and_store_fallback_are_bit_identical() {
+    // The existing 3.5s fixture exercises measuring/limiter refinement and a
+    // final partial chunk. Clip/mixer FX, mono/stereo and the three storage
+    // paths have different processing branches; timing is never asserted.
     for track_insert in [false, true] {
         for channels in [1, 2] {
             let f = owned_audio_fixture(track_insert, false);
             let settings = loudness_settings(channels);
             let reference = export_audio(&f, &settings, None, audio_out::AudioOut::disable_store, || {});
-            for mode in ["cached", "cannot-make", "cannot-read"] {
+            for mode in ["cannot-make", "cannot-read", "cached"] {
                 let scratch = Scratch::new(&format!("owned-store-{track_insert}-{channels}-{mode}"));
                 let blocked = scratch.0.join("not-a-directory");
                 std::fs::write(&blocked, b"own synthetic blocker").unwrap();
-                let actual = export_audio(
-                    &f,
-                    &settings,
-                    Some(173),
-                    |audio| audio.set_store_dir(if mode == "cannot-make" { blocked.clone() } else { scratch.0.clone() }),
-                    || {
-                        if mode == "cannot-read" {
-                            let files = files_of(&scratch.0).into_iter().filter(|f| f != &blocked).collect::<Vec<_>>();
-                            assert_eq!(files.len(), 1);
-                            std::fs::write(&files[0], b"short own synthetic store").unwrap();
-                        }
-                        // Unrelated real exports occupy the same native ids
-                        // between measurement and delivery, in both FX layers.
-                        interleaved_audio_ownership(!track_insert);
-                    },
-                );
+                let mut audio = audio_out::AudioOut::new(f.0.clone(), f.1, &settings, store_range()).unwrap();
+                audio.set_store_dir(if mode == "cannot-make" { blocked.clone() } else { scratch.0.clone() });
+                audio.measure(&settings, &f.2, &|| false).unwrap();
+                if mode == "cannot-read" {
+                    let files = files_of(&scratch.0).into_iter().filter(|f| f != &blocked).collect::<Vec<_>>();
+                    assert_eq!(files.len(), 1);
+                    std::fs::write(&files[0], b"short own synthetic store").unwrap();
+                }
+                let quiet = owned_audio_fixture(track_insert, true);
+                let mut other = audio_out::AudioOut::new(quiet.0.clone(), quiet.1, &settings, store_range()).unwrap();
+                let mut actual = Vec::new();
+                while audio.remaining() > 0 {
+                    let first = audio.out == 0;
+                    let until = audio.out + 48_001; // deliberately off the absolute DSP block grid
+                    if !first {
+                        let _ = other.pull(until, &quiet.2);
+                    }
+                    append_audio(&mut actual, audio.pull(until, &f.2).unwrap());
+                    if first {
+                        let _ = other.pull(until, &quiet.2);
+                    }
+                }
                 assert_eq!(planar_bits(&actual), planar_bits(&reference), "{track_insert}/{channels}/{mode}");
             }
         }
