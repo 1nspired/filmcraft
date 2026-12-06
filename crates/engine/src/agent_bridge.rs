@@ -179,6 +179,7 @@ fn allowed(id: &str) -> bool {
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
+            | "poema.fileSequence"
             | "poema.setWalkState"
             | "poema.clearHeld"
             | "poema.recordInterchangeImport"
@@ -592,6 +593,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             ..spec("poema.setSequenceRecord", "Set Poema sequence catalog metadata", crate::poema_sequences::record, true)
         },
         spec("poema.setWalkState", "Set current Poema trip state", crate::poema_sequences::walk, true),
+        CommandSpec {
+            params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"toBin":str}"#,
+            ..spec("poema.fileSequence", "File Poema sequence in a bin", crate::poema_versions::file_sequence, true)
+        },
         spec("poema.recordInterchangeImport", "Record native interchange provenance", crate::poema_interchange::record, true),
         spec("poema.setAudioSyncState", "Set current native audio audition state", crate::poema_audio_sync::set, true),
         CommandSpec {
