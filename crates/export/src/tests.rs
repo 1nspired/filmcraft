@@ -60,6 +60,7 @@ fn poema_movie_edits_keep_exact_fractional_frame_duration_and_ordinary_clock_sta
             let output = tmp(&format!("poema-clock-{}-{managed}.mp4", rate.num));
             let settings = ExportSettings {
                 format: Format::H264,
+                poema_exact_presentation: managed,
                 path: output.clone(),
                 range: Some(TimeRange::new(Tick::ZERO, rate.tick_of(frames))),
                 hardware_encoding: HardwareEncoding::Off,
@@ -89,22 +90,31 @@ fn poema_movie_edits_keep_exact_fractional_frame_duration_and_ordinary_clock_sta
 #[test]
 fn poema_aac_presentation_stops_at_the_sample_edge_and_ordinary_padding_stays_upstream() {
     for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_59_94] {
-        for managed in [false, true] {
+        for (managed, exact, format) in
+            [(false, false, Format::H264), (true, false, Format::H264), (true, true, Format::H264), (false, true, Format::H264), (true, true, Format::ProRes)]
+        {
             let (mut project, sequence, media) = project();
             let p = Arc::make_mut(&mut project);
             p.sequence_mut(sequence).unwrap().settings.frame_rate = rate;
             if managed {
                 p.item_mut(sequence).unwrap().metadata.insert("poema.editorial.v1".into(), "{}".into());
             }
-            let output = tmp(&format!("poema-aac-end-{}-{managed}.mp4", rate.num));
+            let output = tmp(&format!("poema-aac-end-{}-{managed}-{exact}-{format:?}.mp4", rate.num));
             let settings = ExportSettings {
-                format: Format::H264,
+                format,
+                poema_exact_presentation: exact,
                 path: output.clone(),
                 range: Some(TimeRange::new(rate.tick_of(3), rate.tick_of(1))),
                 hardware_encoding: HardwareEncoding::Off,
                 h264_intra_only: true,
                 ..Default::default()
             };
+            if exact && (!managed || format != Format::H264) {
+                let error = export(&project, sequence, &settings, &media, &Progress::default()).unwrap_err();
+                assert!(matches!(error, crate::ExportError::Unsupported(_)));
+                assert!(!std::path::Path::new(&output).exists(), "unproved exact-presentation requests refuse before output creation");
+                continue;
+            }
             let result = export(&project, sequence, &settings, &media, &Progress::default()).unwrap();
             assert_eq!(result.frames, 1);
             let bytes: Arc<[u8]> = std::fs::read(output).unwrap().into();
@@ -113,7 +123,7 @@ fn poema_aac_presentation_stops_at_the_sample_edge_and_ordinary_padding_stays_up
             let audio = &file.tracks[file.track_of_kind(filmcraft_isobmff::TrackKind::Audio).unwrap()];
             assert_eq!(video.samples.len(), 1);
             let block = audio.samples[0].duration;
-            if managed {
+            if exact {
                 let sample_at = |frame: u64| frame * 48000 * u64::try_from(rate.den).unwrap() / u64::try_from(rate.num).unwrap();
                 let samples = sample_at(4) - sample_at(3);
                 let priming = u64::try_from(audio.edits[0].media_time).unwrap();

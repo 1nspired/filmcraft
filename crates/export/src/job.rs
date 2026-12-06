@@ -279,6 +279,9 @@ impl Exporter {
             return Err(ExportError::Unsupported(format!("{} is not a stepped export", settings.format.label())));
         }
         settings.validate()?;
+        if settings.poema_exact_presentation && !project.item(seq).is_some_and(|item| item.metadata.contains_key("poema.editorial.v1")) {
+            return Err(ExportError::Unsupported("Poema exact presentation requires a Poema-managed sequence".into()));
+        }
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
         // HDR sequences export HDR (H.264 / ProRes / DNxHR / APV, and H.265 where a registered encoder
         // writes Main 10) unless SDR is asked for; elsewhere H.265 is tone-mapped 8-bit SDR
@@ -477,7 +480,7 @@ impl Exporter {
         let mut opts = WriterOptions::new(self.brand);
         // Poema's sequence and sample clocks must survive the movie edit list.
         // The ordinary writer retains its upstream 1000-unit movie clock.
-        let poema = self.project.item(self.seq).is_some_and(|item| item.metadata.contains_key("poema.editorial.v1"));
+        let poema = self.settings.poema_exact_presentation;
         if poema {
             opts.movie_timescale = poema_movie_clock(self.venc.timescale(), self.audio.as_ref().map(|a| a.sr))?;
         }
