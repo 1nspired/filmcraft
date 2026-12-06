@@ -1,5 +1,15 @@
 # Poema essential state in fcproj files
 
+Camera-program work in development uses extension **v14** for the native
+`poema.cameraProgram.v1` component bindings, virtual/stored presentation,
+independent link/sync intent, import-conform residuals and offset receipts.
+The audible source/record clocks stay in ordinary native audio clips. Current
+or archived camera-program state requires v14; a mislabeled older extension
+refuses. Files without this feature retain their prior writer version. The
+v7 floor, reserved v11, v12 audio auditions, v13 trips, Unix lease restriction
+and upstream schema/craft-libs numbers remain unchanged. This family is not
+qualified until its import, Undo, persistence and render proofs pass.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.

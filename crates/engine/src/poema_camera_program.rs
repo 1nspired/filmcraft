@@ -1,0 +1,447 @@
+//! Original @1nspired mechanical binding for legacy camera-program sound.
+//! Audible clips and clocks are ordinary native items. This native intent only
+//! distinguishes virtual presentation from stored legacy components and keeps
+//! their independent link/sync intent. It never stores a replacement timeline.
+use crate::{EngineError, Result, Session, commands::bad};
+use filmcraft_project::{ClipId, Project, TrackId, TrackKind};
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const KEY: &str = "poema.cameraProgram.v1";
+const BIND: &str = "poema.bindCameraProgram";
+const OFFSET: &str = "poema.offsetCameraProgram";
+const MICRO: i64 = 254016;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Component {
+    picture: u64,
+    sound: u64,
+    virtual_component: bool,
+    host_muted: bool,
+    link_offset: Option<String>,
+    root_sync_offset: Option<String>,
+    clip_sync_offset: Option<String>,
+    #[serde(default)]
+    conform_residual: String,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Program {
+    schema: u8,
+    camera_track: u64,
+    components: Vec<Component>,
+    root_sync_map_present: bool,
+    receipts_present: bool,
+    receipts: Vec<Value>,
+}
+fn tick(text: &str) -> Result<Tick> {
+    let value = text.parse::<i64>().map_err(|_| bad(OFFSET, "need canonical native tick strings"))?;
+    if text.len() > 32 || value.to_string() != text || !(Tick::MIN.0..=Tick::MAX.0).contains(&value) {
+        return Err(bad(OFFSET, "camera sound clock exceeds its bounds"));
+    }
+    Ok(Tick(value))
+}
+fn intent(text: &Option<String>) -> Result<Tick> {
+    let value = text.as_deref().map(tick).transpose()?.unwrap_or(Tick::ZERO);
+    if value.0 % MICRO != 0 {
+        return Err(bad(OFFSET, "camera link intent needs saved six-decimal seconds"));
+    }
+    Ok(value)
+}
+fn sync(component: &Component) -> Result<Tick> {
+    intent(if component.root_sync_offset.is_some() { &component.root_sync_offset } else { &component.clip_sync_offset })
+}
+fn saved(seconds: f64) -> Result<Tick> {
+    if !seconds.is_finite() || seconds.abs() > Tick::MAX.seconds() {
+        return Err(bad(OFFSET, "camera sound clock exceeds its bounds"));
+    }
+    let decimal = format!("{seconds:.6}").parse::<f64>().map_err(|_| bad(OFFSET, "invalid saved camera clock"))?;
+    Ok(Tick((decimal * 1e6).round() as i64 * MICRO))
+}
+fn settled(value: i128, rate: filmcraft_time::FrameRate) -> Result<Tick> {
+    let unit = i128::from(rate.tick_of(1).0);
+    let edge = (2 * value + unit).div_euclid(2 * unit) * unit;
+    if (value - edge).abs() < i128::from(MICRO) {
+        return i64::try_from(edge)
+            .ok()
+            .filter(|n| (Tick::MIN.0..=Tick::MAX.0).contains(n))
+            .map(Tick)
+            .ok_or_else(|| bad(OFFSET, "camera sound clock exceeds its bounds"));
+    }
+    saved(value as f64 / TICKS_PER_SECOND as f64)
+}
+fn read(project: &Project, sequence: filmcraft_project::ItemId) -> Result<Program> {
+    let raw = project.item(sequence).and_then(|i| i.metadata.get(KEY)).ok_or_else(|| bad(OFFSET, "camera program has no native binding"))?;
+    if raw.len() > 128 * 1024 {
+        return Err(bad(OFFSET, "camera program exceeds its metadata bound"));
+    }
+    serde_json::from_str(raw).map_err(|e| bad(OFFSET, e.to_string()))
+}
+fn store(project: &mut Project, sequence: filmcraft_project::ItemId, program: &Program) -> Result<()> {
+    let raw = serde_json::to_string(program).map_err(|e| bad(OFFSET, e.to_string()))?;
+    if raw.len() > 128 * 1024 {
+        return Err(bad(OFFSET, "camera program exceeds its metadata bound"));
+    }
+    project.item_mut(sequence).ok_or(EngineError::NoSequence)?.metadata.insert(KEY.into(), raw);
+    Ok(())
+}
+fn validate(project: &Project, sequence: filmcraft_project::ItemId, program: &Program) -> Result<()> {
+    let q = project.sequence(sequence).ok_or(EngineError::NoSequence)?;
+    if program.schema != 1 || program.components.is_empty() || program.components.len() > 256 || program.receipts.len() > 256 {
+        return Err(bad(BIND, "need a bounded native camera program"));
+    }
+    if !project.item(sequence).is_some_and(|i| i.metadata.contains_key("poema.editorial.v1"))
+        || q.track(TrackId(program.camera_track))
+            .is_none_or(|t| t.kind != TrackKind::Audio || t.volume_db != 0.0 || t.pan != 0.0 || !t.effects.is_empty() || !t.mixer.lanes.is_empty())
+        || !q.audio_crossfades.is_empty()
+        || !q.program_transitions.is_empty()
+    {
+        return Err(bad(BIND, "need the proved Poema camera lane without transitions"));
+    }
+    let mut sounds = BTreeSet::new();
+    let mut pictures = BTreeMap::new();
+    for entry in &program.components {
+        if !sounds.insert(entry.sound) || pictures.insert(entry.picture, entry.host_muted).is_some_and(|old| old != entry.host_muted) {
+            return Err(bad(BIND, "camera components have duplicate or conflicting identities"));
+        }
+        let (picture_track, picture) = q.find_item(ClipId(entry.picture)).ok_or_else(|| bad(BIND, "camera picture is missing"))?;
+        let (sound_track, sound) = q.find_item(ClipId(entry.sound)).ok_or_else(|| bad(BIND, "camera sound is missing"))?;
+        let media = project.item(sound.item).and_then(|i| i.as_media()).ok_or_else(|| bad(BIND, "camera sound source is missing"))?;
+        if media.offline
+            || media.interpret.frame_rate.is_some()
+            || media.interpret.audio_channels.is_some()
+            || media.info.audio_streams.first().is_none_or(|a| a.channels != 2 || a.sample_rate != 48000)
+        {
+            return Err(bad(BIND, "camera program needs proved online stereo 48 kHz source clocks"));
+        }
+        if q.video_tracks.first().is_none_or(|t| t.id != picture_track)
+            || sound_track != TrackId(program.camera_track)
+            || picture.identity.is_none()
+            || sound.identity.is_none()
+            || picture.speed != 1.0
+            || sound.speed != 1.0
+            || picture.reverse
+            || sound.reverse
+            || picture.link.is_some()
+            || sound.link.is_some()
+            || picture.group.is_some()
+            || sound.group.is_some()
+            || picture.frame_hold.is_some()
+            || sound.frame_hold.is_some()
+            || picture.audio_stream != 0
+            || sound.audio_stream != 0
+            || !picture.source_channels.is_empty()
+            || !sound.source_channels.is_empty()
+        {
+            return Err(bad(BIND, "camera program needs plain independent picture and sound components"));
+        }
+        let offset = intent(&entry.link_offset)?;
+        let sync = sync(entry)?;
+        if entry.virtual_component {
+            if entry.link_offset.is_some()
+                || entry.root_sync_offset.is_some()
+                || entry.clip_sync_offset.is_some()
+                || entry.conform_residual != "0"
+                || sound.item != picture.item
+                || sound.start != picture.start
+                || sound.duration != picture.duration
+                || sound.source_in != picture.source_in
+                || sound.source_out() != picture.source_out()
+                || sound.gain_db != picture.gain_db
+                || sound.enabled != (picture.enabled && !entry.host_muted)
+            {
+                return Err(bad(BIND, "virtual camera sound differs from its native picture clock or audibility"));
+            }
+        } else {
+            let wanted = settled(i128::from(picture.start.0) + i128::from(offset.0) + i128::from(sync.0), q.settings.frame_rate)?;
+            let residual = tick(&entry.conform_residual)?;
+            if residual.0.unsigned_abs() > (q.settings.frame_rate.tick_of(1).0 as u64 / 2 + MICRO as u64)
+                || i128::from(sound.start.0) != i128::from(wanted.0) + i128::from(residual.0)
+            {
+                return Err(bad(BIND, "camera sound changed outside its checked native relationship"));
+            }
+        }
+    }
+    if program.components.iter().any(|a| a.virtual_component && program.components.iter().filter(|b| a.picture == b.picture).count() != 1)
+        || q.track(TrackId(program.camera_track)).is_none_or(|t| t.items.len() != sounds.len())
+        || q.video_tracks.first().is_none_or(|t| t.items.len() != pictures.len())
+    {
+        return Err(bad(BIND, "a stored camera component must replace its virtual copy"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ItemId, SequenceSettings};
+    use filmcraft_time::FrameRate;
+    use std::sync::Arc;
+
+    // Original generated native Bars and Tone; no client media or saved film.
+    fn fixture() -> (Session, ItemId, u64, u64, Value) {
+        let mut s = Session::default();
+        let (mut p, _) = crate::demo::demo_project(&s.media);
+        let item = p.items.values().find(|i| i.name == "Bars and Tone").unwrap().id;
+        let q = p.new_sequence("Synthetic camera program", SequenceSettings { frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(q);
+        s.state.open_sequences = vec![q];
+        s.execute("poema.setExtentPolicy", json!({"policy":"poema"})).unwrap();
+        let video = s.active_sequence().unwrap().video_tracks[0].id;
+        let audio = s.active_sequence().unwrap().audio_tracks[0].id;
+        let v = s.execute("poema.insertComponents", json!({"item":item.0,"video":true,"audio":false,"videoTrack":video.0,"position":0,"sourceIn":"0","sourceOut":TICKS_PER_SECOND.to_string(),"durationFrames":24})).unwrap()["video"].as_u64().unwrap();
+        let a = s
+            .execute(
+                "poema.insertComponents",
+                json!({"item":item.0,"video":false,"audio":true,"audioTrack":audio.0,"sourceIn":"0","sourceOut":TICKS_PER_SECOND.to_string(),"start":"0"}),
+            )
+            .unwrap()["audio"]
+            .as_u64()
+            .unwrap();
+        for (clip, alias) in [(v, "c_camera"), (a, "embedded_audio__c_camera")] {
+            s.execute("poema.setCarrier", json!({"clip":clip,"identity":{"id":alias,"handoffSpans":[{"carrier":"poema:sel_camera poema:bite_camera","sourceIn":"0","sourceOut":TICKS_PER_SECOND.to_string()}]}})).unwrap();
+        }
+        s.execute("poema.setSequenceMetadata", json!({"sequence":q.0,"metadata":{"schema":1,"project_id":"p_camera","sequence_id":"q_camera","root":{"version":1},"settings":{"width":1920,"height":1080,"fps":24},"fields":["version"],"tracks":{},"assets":{},"links":{}}})).unwrap();
+        let binding = json!({"schema":1,"cameraTrack":audio.0,"components":[{"picture":v,"sound":a,"virtualComponent":true,"hostMuted":false,"linkOffset":null,"rootSyncOffset":null,"clipSyncOffset":null}],"rootSyncMapPresent":false,"receiptsPresent":false,"receipts":[]});
+        (s, q, v, a, binding)
+    }
+    fn request(sound: u64, frames: i32, materialize: bool) -> Value {
+        json!({"rangeIn":"0","rangeOut":TICKS_PER_SECOND.to_string(),"frames":frames,"author":"human","aliases":if materialize {json!({sound.to_string():"b_1234abcd"})} else {json!({})},"receiptId":"csr_generated"})
+    }
+    #[test]
+    fn virtual_camera_materialization_has_one_undo_preserves_source_carriers_and_journal() {
+        let (mut s, q, v, a, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let result = s.execute(OFFSET, request(a, 7, true)).unwrap();
+        let old = before.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1;
+        let actual = s.project.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1;
+        let mut expected = old.clone();
+        expected.start = FrameRate::FPS_24.tick_of(7);
+        expected.identity.as_mut().unwrap().id = "b_1234abcd".into();
+        expected.identity.as_mut().unwrap().protection = Some("human".into());
+        assert_eq!(actual, &expected);
+        assert_eq!(s.project.sequence(q).unwrap().find_item(ClipId(v)), before.sequence(q).unwrap().find_item(ClipId(v)));
+        assert_eq!(result["receipt"]["materialized"], 1);
+        assert_eq!(result["receipt"]["verified_after"], 1);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], OFFSET);
+        let after = s.project.clone();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(events.try_recv().unwrap()["command"], "edit.undo");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+        assert_eq!(events.try_recv().unwrap()["command"], "edit.redo");
+        assert!(events.try_recv().is_err());
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["poema_extension"]["version"], 14);
+        wire["poema_extension"]["version"] = json!(13);
+        assert!(filmcraft_format::decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 14"));
+    }
+    #[test]
+    fn signed_repeated_offsets_are_absolute_and_do_not_move_sources_or_invent_components() {
+        let (mut s, q, _, a, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let old = s.project.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1.clone();
+        for (index, frames) in [240, -240, 0, 7, -3].into_iter().enumerate() {
+            let result = s.execute(OFFSET, request(a, frames, index == 0)).unwrap();
+            let clip = s.project.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1;
+            assert_eq!(clip.start, FrameRate::FPS_24.tick_of(i64::from(frames)));
+            assert_eq!(
+                (clip.source_in, clip.source_out(), &clip.identity.as_ref().unwrap().handoff_spans),
+                (old.source_in, old.source_out(), &old.identity.as_ref().unwrap().handoff_spans)
+            );
+            assert_eq!(result["materialized"], usize::from(index == 0));
+            assert_eq!(s.project.sequence(q).unwrap().audio_tracks[0].items.len(), 1);
+        }
+    }
+    #[test]
+    fn camera_hostile_or_unquoted_requests_leave_the_complete_native_state_and_undo_unchanged() {
+        let (mut s, _, _, a, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        for mutation in ["frames", "author", "range", "identity", "extra"] {
+            let mut r = request(a, 1, true);
+            match mutation {
+                "frames" => r["frames"] = json!(241),
+                "author" => r["author"] = json!("agent"),
+                "range" => r["rangeOut"] = json!((2 * TICKS_PER_SECOND).to_string()),
+                "identity" => r["aliases"] = json!({a.to_string():"c_camera"}),
+                _ => r["timeline"] = json!({"tracks":[]}),
+            }
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            assert!(s.execute(OFFSET, r).is_err(), "{mutation}");
+            assert_eq!(s.project, before);
+            assert_eq!(s.history.undo.len(), depth);
+        }
+    }
+    #[test]
+    fn camera_binding_refuses_clock_mismatch_or_duplicate_sound_without_a_prefix() {
+        for mutation in ["clock", "duplicate", "mute", "foreign"] {
+            let (mut s, q, _, a, mut binding) = fixture();
+            match mutation {
+                "clock" => Arc::make_mut(&mut s.project).sequence_mut(q).unwrap().find_item_mut(ClipId(a)).unwrap().1.start = Tick(1),
+                "duplicate" => {
+                    let entry = binding["components"][0].clone();
+                    binding["components"].as_array_mut().unwrap().push(entry);
+                }
+                "mute" => binding["components"][0]["hostMuted"] = json!(true),
+                _ => binding["components"][0]["picture"] = json!(u64::MAX),
+            }
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            assert!(s.execute(BIND, binding).is_err(), "{mutation}");
+            assert_eq!(s.project, before);
+            assert_eq!(s.history.undo.len(), depth);
+        }
+    }
+}
+/// Bind already placed native components. No replacement cut or numeric clip
+/// document is accepted. Import conformance residuals are computed natively.
+pub(crate) fn bind(s: &mut Session, params: &Value) -> Result<Value> {
+    let mut program: Program = serde_json::from_value(params.clone()).map_err(|e| bad(BIND, e.to_string()))?;
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    if s.project.item(sequence).is_some_and(|i| i.metadata.contains_key(KEY)) || program.receipts.len() > 256 {
+        return Err(bad(BIND, "camera program is already bound or exceeds its receipt bound"));
+    }
+    let q = s.project.sequence(sequence).ok_or(EngineError::NoSequence)?;
+    for entry in &mut program.components {
+        if !entry.conform_residual.is_empty() {
+            return Err(bad(BIND, "import conform residuals are computed by the native engine"));
+        }
+        let (_, picture) = q.find_item(ClipId(entry.picture)).ok_or_else(|| bad(BIND, "camera picture is missing"))?;
+        let (_, sound) = q.find_item(ClipId(entry.sound)).ok_or_else(|| bad(BIND, "camera sound is missing"))?;
+        let wanted = settled(i128::from(picture.start.0) + i128::from(intent(&entry.link_offset)?.0) + i128::from(sync(entry)?.0), q.settings.frame_rate)?;
+        entry.conform_residual = if entry.virtual_component { "0".into() } else { (i128::from(sound.start.0) - i128::from(wanted.0)).to_string() };
+    }
+    validate(&s.project, sequence, &program)?;
+    s.edit("Bind camera-program components", move |p, _| {
+        validate(p, sequence, &program)?;
+        store(p, sequence, &program)?;
+        Ok(json!({"components":program.components.len()}))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Offset {
+    range_in: String,
+    range_out: String,
+    frames: i32,
+    author: String,
+    because: Option<String>,
+    aliases: BTreeMap<String, String>,
+    receipt_id: String,
+}
+pub(crate) fn offset(s: &mut Session, params: &Value) -> Result<Value> {
+    let request: Offset = serde_json::from_value(params.clone()).map_err(|e| bad(OFFSET, e.to_string()))?;
+    let start = tick(&request.range_in)?;
+    let end = tick(&request.range_out)?;
+    if start < Tick::ZERO
+        || start >= end
+        || request.frames.unsigned_abs() > 240
+        || !["human", "agent"].contains(&request.author.as_str())
+        || request.author == "agent" && request.because.as_ref().is_none_or(|v| v.is_empty())
+        || request.because.as_ref().is_some_and(|v| v.len() > 4096)
+        || request.receipt_id.len() > 160
+        || request.receipt_id.is_empty()
+        || request.aliases.len() > 256
+    {
+        return Err(bad(OFFSET, "need a bounded range, ±240 frames and an editor-grounded author"));
+    }
+    let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let program = read(&s.project, sequence)?;
+    validate(&s.project, sequence, &program)?;
+    s.edit("Set camera scratch offset", move |p, _| {
+        let mut state = read(p, sequence)?;
+        validate(p, sequence, &state)?;
+        let mut q = p.sequence(sequence).ok_or(EngineError::NoSequence)?.clone();
+        let meta: Value = serde_json::from_str(p.item(sequence).and_then(|i| i.metadata.get("poema.editorial.v1")).ok_or_else(|| bad(OFFSET, "missing editorial clock"))?).map_err(|e| bad(OFFSET, e.to_string()))?;
+        let fps = meta["settings"]["fps"].as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad(OFFSET, "camera offset needs a numeric saved frame clock"))?;
+        let program_end = q.video_tracks.first().and_then(|t| t.items.last()).map(|c| c.end()).unwrap_or(Tick::ZERO);
+        if q.program_extent != Some(filmcraft_project::ProgramExtentPolicy::Poema) || end.0 as f64 > program_end.0 as f64 + TICKS_PER_SECOND as f64 / 1e6 || q.track(TrackId(state.camera_track)).is_none_or(|t| t.locked) {
+            return Err(bad(OFFSET, "camera range exceeds the picture or its sound lane is locked"));
+        }
+        let desired = saved(f64::from(request.frames) / fps)?;
+        let hosts: BTreeSet<_> = q.video_tracks.first().ok_or_else(|| bad(OFFSET, "picture lane missing"))?.items.iter().filter(|c| c.start.seconds() < end.seconds() - 1e-6 && c.end().seconds() > start.seconds() + 1e-6).map(|c| c.id.0).collect();
+        let mut materialized = 0;
+        let mut expected = 0;
+        let mut at_target = 0;
+        let mut used_aliases = BTreeSet::new();
+        let all_aliases: BTreeSet<_> = q.all_tracks().flat_map(|t| t.items.iter()).filter_map(|c| c.identity.as_ref().map(|i| i.id.clone())).collect();
+        let mut new_aliases = BTreeSet::new();
+        let rate = q.settings.frame_rate;
+        for entry in state.components.iter_mut().filter(|e| hosts.contains(&e.picture)) {
+            let (_, picture) = q.find_item(ClipId(entry.picture)).ok_or_else(|| bad(OFFSET, "picture disappeared"))?;
+            if entry.virtual_component && !picture.enabled {
+                continue;
+            }
+            let picture_start = picture.start;
+            if entry.virtual_component && request.author == "agent" && picture.identity.as_ref().is_some_and(|i| i.protection.as_deref() == Some("human")) && request.because.is_none() {
+                return Err(bad(OFFSET, "camera picture is pinned by the editor"));
+            }
+            expected += 1;
+            if (sync(entry)?.seconds() * fps - f64::from(request.frames)).abs() < 0.001 {
+                at_target += 1;
+            }
+            let (_, sound) = q.find_item_mut(ClipId(entry.sound)).ok_or_else(|| bad(OFFSET, "camera component disappeared"))?;
+            if request.author == "agent" && sound.identity.as_ref().is_some_and(|i| i.protection.as_deref() == Some("human")) && request.because.is_none() {
+                return Err(bad(OFFSET, "camera sound is pinned by the editor"));
+            }
+            if entry.virtual_component {
+                let key = entry.sound.to_string();
+                let alias = request.aliases.get(&key).filter(|id| id.starts_with("b_") && id.len() == 10 && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(|| bad(OFFSET, "materialized camera sound needs one fresh component identity"))?;
+                if all_aliases.contains(alias) || !new_aliases.insert(alias.clone()) {
+                    return Err(bad(OFFSET, "materialized camera identity collides"));
+                }
+                used_aliases.insert(key);
+                sound.identity.as_mut().ok_or_else(|| bad(OFFSET, "camera component lost its identity"))?.id.clone_from(alias);
+                sound.identity.as_mut().ok_or_else(|| bad(OFFSET, "camera component lost its identity"))?.protection = None;
+                entry.virtual_component = false;
+                entry.link_offset = Some("0".into());
+                materialized += 1;
+            }
+            if request.author == "human" {
+                sound.identity.as_mut().ok_or_else(|| bad(OFFSET, "camera component lost its identity"))?.protection = Some("human".into());
+            }
+            let output = sound.source_out();
+            let new_start = settled(i128::from(picture_start.0) + i128::from(intent(&entry.link_offset)?.0) + i128::from(desired.0), rate)?;
+            let new_end = settled(i128::from(new_start.0) + i128::from(sound.duration.0), rate)?;
+            if new_end <= new_start {
+                return Err(bad(OFFSET, "camera sound became empty"));
+            }
+            sound.start = new_start;
+            sound.duration = new_end - new_start;
+            sound.set_source_out(output);
+            entry.root_sync_offset = Some(desired.0.to_string());
+            entry.conform_residual = "0".into();
+        }
+        if expected == 0 || used_aliases.len() != request.aliases.len() {
+            return Err(bad(OFFSET, "camera range has no editable components or has unused identities"));
+        }
+        for track in &mut q.audio_tracks {
+            track.items.sort_by_key(|c| c.start);
+            if track.items.windows(2).any(|pair| pair[0].end() > pair[1].start) {
+                return Err(bad(OFFSET, "camera offset would overlap sound on its lane"));
+            }
+        }
+        let receipt = json!({"id":request.receipt_id,"range_in":start.seconds(),"range_out":end.seconds(),"fps":fps,"target_frames":request.frames,"expected":expected,"already_correct":at_target,"corrected":expected-at_target,"materialized":materialized,"unresolved":0,"verified_after":expected,"complete":true,"because":request.because});
+        state.root_sync_map_present = true;
+        state.receipts_present = true;
+        state.receipts.push(receipt.clone());
+        q.check().map_err(|e| bad(OFFSET, e))?;
+        *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
+        store(p, sequence, &state)?;
+        validate(p, sequence, &state)?;
+        Ok(json!({"components":expected,"materialized":materialized,"receipt":receipt}))
+    })
+}
