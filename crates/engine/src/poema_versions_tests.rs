@@ -1258,3 +1258,30 @@ fn filing_exception_never_accepts_unarchived_sound_style_or_allocator_changes() 
         assert!(Arc::ptr_eq(&s.project, &before));
     }
 }
+
+#[test]
+fn holding_a_newly_published_cut_keeps_current_filing_over_the_old_standing_catalog() {
+    let mut s = filing_session();
+    hold(&mut s);
+    decision(&mut s, "agent.discardHeld");
+    let id = s.state.active_sequence.unwrap();
+    file(&mut s, "b_socials");
+    let filed = s.project.clone();
+    let mut meta: Value = serde_json::from_str(&s.project.item(id).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = json!(3);
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    let next=s.execute("agent.previewProject",json!({"token":basis["token"],"archiveScopes":[id.0],"scopes":[{"sequence":id.0,"operations":[{"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},{"command":"poema.setSequenceMetadata","params":{"metadata":meta}}]}]})).unwrap();
+    s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":next["preview"]})).unwrap();
+    let published = s.project.clone();
+    let history = s.sequence_history.clone();
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.holdCurrent",json!({"token":basis["token"],"sequence":id.0,"version":3,"standingVersion":1,"receipt":{"created":"2026-12-06T00:00:00Z","placed":1,"slots":1,"assembly":false}})).unwrap();
+    assert_eq!(s.project.sequence(id), filed.sequence(id));
+    assert_eq!(record_of(&s)["props"]["bin"], "b_socials");
+    assert_eq!(s.sequence_history, history);
+    decision(&mut s, "agent.approveHeld");
+    assert_eq!(s.project.sequence(id), published.sequence(id));
+    assert_eq!(record_of(&s)["props"]["bin"], "b_socials");
+    assert_eq!(s.sequence_history, history);
+}
