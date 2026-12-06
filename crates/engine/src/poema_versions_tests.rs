@@ -1238,7 +1238,7 @@ fn filing_exception_never_accepts_unarchived_sound_style_or_allocator_changes() 
         file(&mut s, "b_socials");
         let mut changed = (*s.project).clone();
         match change {
-            "cut" => changed.sequence_mut(id).unwrap().audio_tracks[0].gain_db = -3.0,
+            "cut" => changed.sequence_mut(id).unwrap().audio_tracks[0].volume_db += 0.125,
             "style" => {
                 let item = changed.item_mut(id).unwrap();
                 let mut record: Value = serde_json::from_str(&item.metadata[crate::poema_sequences::RECORD_KEY]).unwrap();
