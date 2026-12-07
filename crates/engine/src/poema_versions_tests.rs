@@ -117,6 +117,113 @@ fn refused_autosave_and_recovery() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Original command-only retained-draft fixture by @1nspired.
+fn retained_draft(s: &mut Session) -> (Value, Value) {
+    let id = s.state.active_sequence.unwrap();
+    s.execute("poema.declareVersionFloor", json!({"sequence":id.0,"floor":5})).unwrap();
+    hold(s);
+    decision(s, "agent.discardHeld");
+    let (read, source) = imported_target(s, 3);
+    let draft = s.execute("agent.previewImportedVersionDraft", json!({"token":read["token"],"sequence":id.0,"version":3,"preview":source["preview"]})).unwrap();
+    (read, draft)
+}
+fn retained_draft_final(s: &mut Session, read: &Value, parent: &Value, delta: i64) -> Value {
+    let id = s.state.active_sequence.unwrap();
+    let metadata = &parent["document"]["project"]["items"][id.0.to_string()]["metadata"][crate::poema_metadata::KEY];
+    let mut meta: Value = serde_json::from_str(metadata.as_str().unwrap()).unwrap();
+    meta["root"] = json!({"version":7,"created":"2026-12-07T03:06:00Z","author":"agent","restored_from":3,"diff":{"author":"agent","restored_from":3,"restore_reason":"The editor requested the retained cut and a shorter ending."}});
+    meta["fields"] = json!(["version", "created", "author", "restored_from", "diff"]);
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute(
+        "agent.previewDraft",
+        json!({"token":read["token"],"sequence":id.0,"basePreview":parent["preview"],"operations":[
+            {"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":delta,"linked":false}},
+            {"command":"poema.setSequenceMetadata","params":{"metadata":meta,"sequence":id.0}}
+        ]}),
+    )
+    .unwrap()
+}
+#[test]
+fn imported_private_draft_retains_only_on_final_send_and_owned_undo_keeps_both_archives() {
+    let mut s = session();
+    let (read, draft) = retained_draft(&mut s);
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let editor = crate::native_document::bounded_json(&s.state).unwrap();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    assert!(!history.versions["p_versions|q_original"].contains_key(&3));
+    let direct = json!({"token":read["token"],"preview":draft["preview"]});
+    assert!(s.execute("agent.commitPreview", direct).unwrap_err().to_string().contains("final new-version agent stamp"));
+    let discarded = retained_draft_final(&mut s, &read, &draft, -1);
+    s.execute("agent.discardPreview", json!({"preview":discarded["preview"]})).unwrap();
+    let final_draft = retained_draft_final(&mut s, &read, &draft, -3);
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+    assert_eq!(crate::native_document::bounded_json(&s.state).unwrap(), editor);
+    assert!(events.try_recv().is_err());
+    let committed = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":final_draft["preview"]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items[0].duration, before.sequence(q_id(&s)).unwrap().video_tracks[0].items[0].duration - q.settings.frame_rate.tick_of(5));
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let retained = s.sequence_history.clone();
+    let versions = &retained.versions["p_versions|q_original"];
+    assert_eq!(versions.len(), 4);
+    for version in [1, 6] {
+        assert_eq!(versions[&version], history.versions["p_versions|q_original"][&version]);
+    }
+    assert_eq!(
+        versions[&3].snapshot.sequence(versions[&3].native_sequence).unwrap().video_tracks[0].items[0].duration,
+        before.sequence(q_id(&s)).unwrap().video_tracks[0].items[0].duration - q.settings.frame_rate.tick_of(2)
+    );
+    assert_eq!(versions[&7].snapshot.sequence(versions[&7].native_sequence).unwrap(), q);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&retained), false).unwrap();
+    let fresh = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(fresh.project, *s.project);
+    assert_eq!(fresh.history, *retained);
+    let undo = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":undo["token"],"commit":committed["commit"]})).unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, retained);
+    for expected in ["agent.commitPreview", "agent.undo"] {
+        assert_eq!(events.try_recv().unwrap()["command"], expected);
+    }
+    assert!(events.try_recv().is_err());
+}
+fn q_id(s: &Session) -> filmcraft_project::ItemId {
+    s.state.active_sequence.unwrap()
+}
+#[test]
+fn imported_private_draft_cancel_and_history_editor_replacement_guards_preserve_the_live_graph() {
+    for fault in ["cancel", "history", "editor", "replacement", "consumed"] {
+        let mut s = session();
+        let (read, draft) = retained_draft(&mut s);
+        let mut request = json!({"token":read["token"],"sequence":q_id(&s).0,"basePreview":draft["preview"],"operations":[{"command":"timeline.trim","params":{"clip":s.active_sequence().unwrap().video_tracks[0].items[0].id.0,"edge":"out","deltaFrames":-1,"linked":false}}]});
+        match fault {
+            "cancel" | "consumed" => {
+                s.execute("agent.discardPreview", json!({"preview":draft["preview"]})).unwrap();
+            }
+            "history" => s.sequence_history = Arc::new((*s.sequence_history).clone()),
+            "editor" => {
+                s.state.playheads.insert(q_id(&s), filmcraft_time::Tick::from_seconds_f64(1.));
+            }
+            "replacement" => request["project"] = json!({}),
+            _ => unreachable!(),
+        }
+        let before = s.project.clone();
+        let history = s.sequence_history.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        assert!(s.execute("agent.previewDraft", request).is_err(), "{fault}");
+        assert_eq!(s.project, before, "{fault}");
+        assert_eq!(s.sequence_history, history, "{fault}");
+        assert_eq!(s.history.undo.len(), depth, "{fault}");
+        assert_eq!(s.revision, revision, "{fault}");
+    }
+}
 fn imported_target(s: &mut Session, version: u64) -> (Value, Value) {
     let sequence = s.state.active_sequence.unwrap();
     let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;

@@ -566,6 +566,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
         spec("agent.holdCurrent", "Hold published native finish", crate::poema_versions::hold_current, true),
         spec("agent.previewImportedVersion", "Prepare imported historical version selection", crate::agent_preview::preview_imported_version, false),
+        spec("agent.previewImportedVersionDraft", "Prepare private imported historical draft", crate::agent_preview::preview_imported_version_draft, false),
         spec("agent.checkoutVersion", "Checkout immutable native version", crate::poema_versions::checkout, true),
         spec("agent.restoreVersion", "Restore immutable native version", crate::poema_versions::restore, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
