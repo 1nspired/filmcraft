@@ -252,6 +252,81 @@ pub(crate) fn preview_version_draft(s: &mut Session, p: &Value) -> Result<Value>
     );
     Ok(reply)
 }
+/// Seal a command-created legacy target into one ordinary checked history
+/// selection. A caller cannot submit project JSON or alter the sealed result.
+pub(crate) fn preview_imported_version(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "agent.previewImportedVersion";
+    agent_bridge::guard(s, p, CMD)?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "preview" | "sequence" | "version" | "action" | "stamp" | "catalog"))) {
+        return Err(bad(CMD, "only original ticket, scoped preview, imported version and history selection are accepted"));
+    }
+    let source = p["preview"].as_str().ok_or_else(|| bad(CMD, "need a command-created preview"))?;
+    let scope = p["sequence"].as_u64().map(ItemId).ok_or_else(|| bad(CMD, "need exact sequence address"))?;
+    let restore = match p["action"].as_str() {
+        Some("checkout") => false,
+        Some("restore") => true,
+        _ => return Err(bad(CMD, "need checkout or restore")),
+    };
+    let (target, editor) = {
+        let prepared = s.agent_bridge.previews.pending.get(source).ok_or_else(|| bad(CMD, "unknown, discarded or consumed source preview"))?;
+        if !current(prepared, s)
+            || prepared.editor != editor_basis(s)?
+            || prepared.scope != Some(scope)
+            || prepared.draft
+            || prepared.history.is_some()
+            || prepared.restore_version.is_some()
+            || !prepared.history_basis.upgrade().is_some_and(|history| Arc::ptr_eq(&history, &s.sequence_history))
+        {
+            return Err(bad(CMD, "source preview expired or its project, editor, history or sequence scope changed"));
+        }
+        (prepared.project.clone(), prepared.editor.clone())
+    };
+    let mut selection = p.clone();
+    let object = selection.as_object_mut().ok_or_else(|| bad(CMD, "history selection missing"))?;
+    object.remove("preview");
+    object.remove("action");
+    let mut staged = crate::poema_versions::imported_selection(s, target, &selection, restore)?;
+    let version = crate::poema_versions::address(&staged.project, scope)?.ok_or_else(|| bad(CMD, "selected version missing"))?.version;
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let revision = s.revision;
+    let sequence = s.state.active_sequence;
+    let changed = *staged.project != *project || *staged.sequence_history != *history;
+    let document = native_document::read(&mut staged, &Value::Null)?;
+    let store = &mut s.agent_bridge.previews;
+    let serial = store.serial.checked_add(1).ok_or_else(|| bad(CMD, "preview counter exhausted"))?;
+    let id = format!("preview-{}-{serial}", s.agent_bridge.owner);
+    let results = vec![json!({"importedVersion":p["version"],"version":version,"action":p["action"]})];
+    let reply = json!({"protocol":1,"preview":id,"expiresInMs":60000,"document":document,"changed":changed,"version":version,"sourceVersion":p["version"],"results":results});
+    native_document::bounded_json(&reply)?;
+    // Only private preview bookkeeping changes after all fallible checks. The
+    // live project/history/Undo remain untouched until normal commitPreview.
+    store.serial = serial;
+    store.pending.remove(source);
+    store.pending.insert(
+        id,
+        Prepared {
+            basis: Arc::downgrade(&project),
+            revision,
+            sequence,
+            scope: Some(scope),
+            editor,
+            created: Instant::now(),
+            lifetime: LIFETIME,
+            draft: false,
+            project: staged.project,
+            state: staged.state,
+            results,
+            label: if restore { "Restore imported version" } else { "Checkout imported version" }.into(),
+            changed,
+            history: Some(staged.sequence_history),
+            history_basis: Arc::downgrade(&history),
+            restore_version: None,
+            media: None,
+        },
+    );
+    Ok(reply)
+}
 fn current_parts(p: &Prepared, project: &Arc<Project>, revision: u64, sequence: Option<ItemId>) -> bool {
     p.created.elapsed() < p.lifetime && p.revision == revision && p.sequence == sequence && p.basis.upgrade().is_some_and(|basis| Arc::ptr_eq(&basis, project))
 }
