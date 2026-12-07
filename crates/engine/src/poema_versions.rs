@@ -146,7 +146,7 @@ pub(crate) fn file_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     let mut held = if item.metadata.get(HELD).is_some_and(|text| text != "null") { Some(pending(&s.project, id)?) } else { None };
     if let Some(held) = &held {
         if held.base != signature(&s.project, id)? {
-            return Err(bad(FILE, "cut/media/allocator changed since proposal; filing refused"));
+            return Err(bad(FILE, "cut/media/allocator changed since proposal"));
         }
         let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(FILE, e))?;
         let candidate =
