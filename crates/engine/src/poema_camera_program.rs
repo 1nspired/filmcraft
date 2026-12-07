@@ -475,6 +475,28 @@ mod tests {
         assert!(serde_json::to_vec(&large).unwrap().len() <= 128 * 1024);
     }
     #[test]
+    fn receipt_rotation_does_not_strand_camera_audio_materialization() {
+        let (mut s, q, _, sound, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let receipt = s.execute(OFFSET, request(sound, 1, true)).unwrap()["receipt"].clone();
+        let mut program = read(&s.project, q).unwrap();
+        program.receipts = vec![receipt; 256];
+        store(Arc::make_mut(&mut s.project), q, &program).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        s.execute(OFFSET, request(sound, 2, false)).unwrap();
+        let rotated = s.project.clone();
+        assert_eq!(read(&s.project, q).unwrap().receipts.len(), 256);
+        s.execute(MIGRATE, json!({})).unwrap();
+        assert!(!s.project.item(q).unwrap().metadata.contains_key(KEY));
+        assert_eq!(s.project.sequence(q), rotated.sequence(q));
+        assert_eq!(s.history.undo.len(), depth + 2);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, rotated);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+    #[test]
     fn independent_edge_conform_keeps_link_intent_with_one_frame_relationship_residual() {
         let (mut s, sequence, picture, sound, mut binding) = fixture();
         let rate = FrameRate::FPS_59_94;
