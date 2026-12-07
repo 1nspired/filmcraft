@@ -229,7 +229,7 @@ fn imported_history_refuses_foreign_unreserved_stale_editor_and_replacement_requ
         // Editor state changes without a cut revision still invalidate a
         // delayed plan. Demo may start with no selection, so change the cursor.
         if fault == "editor" {
-            s.state.playhead += filmcraft_time::Tick::from_seconds_f64(1.0);
+            s.state.playheads.insert(sequence, filmcraft_time::Tick::from_seconds_f64(1.0));
         }
         let project = s.project.clone();
         let history = s.sequence_history.clone();
