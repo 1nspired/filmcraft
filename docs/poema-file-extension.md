@@ -494,3 +494,18 @@ An already-diverged base refuses. An archived or held import without a native
 sequence record still needs its bootstrap proof. This adds no persisted field,
 extension migration, renderer, dependency, UI or upstream schema change. The
 v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
+
+## Bound camera-program editing and receipt retention
+
+Every native clone-and-check edit validates camera bindings, including ordinary
+FilmCraft trims. An edit that strands virtual sound refuses before project,
+Undo or journal publication. Edit bound picture and sound together, or use the
+existing camera-audio materialization command before independent edits. Ordinary
+unbound sequences retain FilmCraft behavior.
+
+The current camera program keeps a recent receipt suffix within both 256 entries
+and 128 KiB of total serialized camera metadata. A new offset rotates the oldest
+receipts instead of permanently disabling later offsets or materialization.
+Undo and immutable essential-history snapshots retain their own prior receipt
+values; the current suffix is not a complete historical ledger. Fresh import
+still enforces its existing receipt bounds. No extension version changes.
