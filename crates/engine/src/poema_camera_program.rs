@@ -278,6 +278,33 @@ pub(crate) fn materialize(s: &mut Session, params: &Value) -> Result<Value> {
     })
 }
 
+/// An ordinary editor command must not strand Poema's bound camera sound.
+/// Check the private edit clone before either project state or Undo is published.
+pub(crate) fn validate_project(project: &Project) -> Result<()> {
+    for item in project.items.values().filter(|item| item.metadata.contains_key(KEY)) {
+        validate(project, item.id, &read(project, item.id)?).map_err(|error| {
+            bad(BIND, format!("{error}; edit picture and bound camera sound together, or materialize camera audio before editing them independently"))
+        })?;
+    }
+    Ok(())
+}
+
+/// Keep a bounded recent suffix in the current cut. Prior project snapshots in
+/// Undo and essential version history retain their own complete receipt values.
+fn append_receipt(program: &mut Program, receipt: Value) -> Result<()> {
+    program.receipts.push(receipt);
+    if program.receipts.len() > 256 {
+        program.receipts.drain(..program.receipts.len() - 256);
+    }
+    while serde_json::to_vec(program).map_err(|error| bad(OFFSET, error.to_string()))?.len() > 128 * 1024 {
+        if program.receipts.len() <= 1 {
+            return Err(bad(OFFSET, "camera program exceeds its metadata bound; use fewer camera components"));
+        }
+        program.receipts.remove(0);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +435,115 @@ mod tests {
             assert_eq!(s.project, before);
             assert_eq!(s.history.undo.len(), depth);
         }
+    }
+    #[test]
+    fn ordinary_picture_trim_refuses_bound_sound_drift_without_stranding_reads_or_undo() {
+        let (mut s, q, picture, _, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        let error = s.execute("timeline.trim", json!({"clip":picture,"edge":"out","mode":"regular","deltaFrames":-1})).unwrap_err();
+        assert!(error.to_string().contains("bound camera sound"));
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+        assert!(events.try_recv().is_err());
+        validate(&s.project, q, &read(&s.project, q).unwrap()).unwrap();
+        // An unbound ordinary project still takes FilmCraft's original trim.
+        Arc::make_mut(&mut s.project).item_mut(q).unwrap().metadata.remove(KEY);
+        s.execute("timeline.trim", json!({"clip":picture,"edge":"out","mode":"regular","deltaFrames":-1})).unwrap();
+        assert!(
+            s.project.sequence(q).unwrap().find_item(ClipId(picture)).unwrap().1.duration
+                < before.sequence(q).unwrap().find_item(ClipId(picture)).unwrap().1.duration
+        );
+    }
+    #[test]
+    fn full_camera_receipt_ring_keeps_editing_and_undo_restores_the_discarded_prefix() {
+        let (mut s, q, _, sound, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let receipt = s.execute(OFFSET, request(sound, 1, true)).unwrap()["receipt"].clone();
+        let mut program = read(&s.project, q).unwrap();
+        // Fill the boundary directly; the regression needs two edits, not 256.
+        program.receipts = (0..256)
+            .map(|i| {
+                let mut entry = receipt.clone();
+                entry["id"] = json!(format!("receipt_{i}"));
+                entry
+            })
+            .collect();
+        store(Arc::make_mut(&mut s.project), q, &program).unwrap();
+        let before = s.project.clone();
+        Arc::make_mut(&mut s.sequence_history)
+            .insert(filmcraft_project::SequenceVersion {
+                project_id: "p_camera".into(),
+                sequence_id: "q_camera".into(),
+                native_sequence: q,
+                version: 1,
+                snapshot: before.clone(),
+                signature: crate::poema_versions::signature(&before, q).unwrap(),
+            })
+            .unwrap();
+        let archive = s.sequence_history.clone();
+        let depth = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        s.execute(OFFSET, request(sound, 2, false)).unwrap();
+        let after = s.project.clone();
+        let actual = read(&after, q).unwrap();
+        assert_eq!(actual.receipts.len(), program.receipts.len());
+        assert_eq!(&actual.receipts[..255], &program.receipts[1..]);
+        assert_eq!(actual.receipts.last().unwrap()["target_frames"], 2);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], OFFSET);
+        assert_eq!(s.sequence_history, archive);
+        let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&archive), false).unwrap();
+        let restored = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(restored.project, *after);
+        assert_eq!(restored.history, *archive);
+        assert_eq!(read(&restored.history.versions["p_camera|q_camera"][&1].snapshot, q).unwrap().receipts, program.receipts);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(read(&s.project, q).unwrap().receipts, program.receipts);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+        // Byte pressure also rotates old receipts before the count cap.
+        let mut large = read(&s.project, q).unwrap();
+        let mut long_receipt = receipt;
+        long_receipt["because"] = json!("x".repeat(4096));
+        large.receipts = vec![long_receipt.clone(); 32];
+        while serde_json::to_vec(&large).unwrap().len() > 128 * 1024 {
+            large.receipts.pop();
+        }
+        let count = large.receipts.len();
+        assert!(count < 256);
+        long_receipt["id"] = json!("new_receipt");
+        append_receipt(&mut large, long_receipt.clone()).unwrap();
+        assert_eq!(large.receipts.len(), count);
+        assert_eq!(large.receipts.last().unwrap(), &long_receipt);
+        assert!(serde_json::to_vec(&large).unwrap().len() <= 128 * 1024);
+    }
+    #[test]
+    fn receipt_rotation_does_not_strand_camera_audio_materialization() {
+        let (mut s, q, _, sound, binding) = fixture();
+        s.execute(BIND, binding).unwrap();
+        let receipt = s.execute(OFFSET, request(sound, 1, true)).unwrap()["receipt"].clone();
+        let mut program = read(&s.project, q).unwrap();
+        program.receipts = vec![receipt; 256];
+        store(Arc::make_mut(&mut s.project), q, &program).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        s.execute(OFFSET, request(sound, 2, false)).unwrap();
+        let rotated = s.project.clone();
+        assert_eq!(read(&s.project, q).unwrap().receipts.len(), 256);
+        s.execute(MIGRATE, json!({})).unwrap();
+        assert!(!s.project.item(q).unwrap().metadata.contains_key(KEY));
+        assert_eq!(s.project.sequence(q), rotated.sequence(q));
+        assert_eq!(s.history.undo.len(), depth + 2);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, rotated);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
     }
     #[test]
     fn independent_edge_conform_keeps_link_intent_with_one_frame_relationship_residual() {
@@ -685,7 +821,7 @@ pub(crate) fn offset(s: &mut Session, params: &Value) -> Result<Value> {
         let receipt = json!({"id":request.receipt_id,"range_in":start.seconds(),"range_out":end.seconds(),"fps":fps,"target_frames":request.frames,"expected":expected,"already_correct":at_target,"corrected":expected-at_target,"materialized":materialized,"unresolved":0,"verified_after":expected,"complete":true,"because":request.because});
         state.root_sync_map_present = true;
         state.receipts_present = true;
-        state.receipts.push(receipt.clone());
+        append_receipt(&mut state, receipt.clone())?;
         q.check().map_err(|e| bad(OFFSET, e))?;
         *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
         store(p, sequence, &state)?;
