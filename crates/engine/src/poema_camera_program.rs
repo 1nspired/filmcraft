@@ -616,6 +616,36 @@ mod tests {
         json!({"id":"csr_own_history","range_in":3.01,"range_out":4.01,"fps":59.94,"target_frames":240,"expected":2,"already_correct":1,"corrected":1,"materialized":1,"unresolved":1,"verified_after":1,"complete":false,"because":"Own retained historical decision"})
     }
     #[test]
+    fn a_full_imported_receipt_history_can_rotate_without_replaying_old_offsets() {
+        let (mut s, q, _, sound, mut binding) = fixture();
+        let receipts: Vec<_> = (0..256)
+            .map(|index| {
+                let mut receipt = historical_receipt();
+                receipt["id"] = json!(format!("csr_history_{index}"));
+                receipt
+            })
+            .collect();
+        binding["receiptsPresent"] = json!(true);
+        binding["receipts"] = json!(receipts);
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let source = before.sequence(q).unwrap().find_item(ClipId(sound)).unwrap().1.clone();
+        s.execute(OFFSET, request(sound, -1, true)).unwrap();
+        let after = s.project.clone();
+        let actual = read(&after, q).unwrap();
+        assert_eq!(actual.receipts.len(), receipts.len());
+        assert_eq!(&actual.receipts[..255], &receipts[1..]);
+        assert_eq!(actual.receipts.last().unwrap()["target_frames"], -1);
+        let sound = after.sequence(q).unwrap().find_item(ClipId(sound)).unwrap().1;
+        assert_eq!(sound.start, FrameRate::FPS_24.tick_of(-1));
+        assert_eq!((sound.source_in, sound.source_out()), (source.source_in, source.source_out()));
+        let bytes = filmcraft_format::try_encode_with_history(&after, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(read(&s.project, q).unwrap().receipts, receipts);
+    }
+    #[test]
     fn imported_camera_receipts_remain_historical_through_new_offsets_undo_and_file_round_trip() {
         let (mut s, q, v, a, mut binding) = fixture();
         let original = s.project.clone();
