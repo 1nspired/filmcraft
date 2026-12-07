@@ -137,63 +137,66 @@ fn imported_target(s: &mut Session, version: u64) -> (Value, Value) {
 #[test]
 fn imported_history_checkout_and_restore_seal_native_commands_then_publish_one_owned_undo() {
     for restore in [false, true] {
-        let mut s = session();
-        let sequence = s.state.active_sequence.unwrap();
-        s.execute("poema.declareVersionFloor", json!({"sequence":sequence.0,"floor":5})).unwrap();
-        hold(&mut s);
-        decision(&mut s, "agent.discardHeld");
-        let before = s.project.clone();
-        let history = s.sequence_history.clone();
-        let depth = s.history.undo.len();
-        let revision = s.revision;
-        let original_duration = s.active_sequence().unwrap().video_tracks[0].items[0].duration;
-        let delta = s.active_sequence().unwrap().settings.frame_rate.tick_of(2);
-        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
-        let (read, source) = imported_target(&mut s, 3);
-        let mut request =
-            json!({"token":read["token"],"preview":source["preview"],"sequence":sequence.0,"version":3,"action":if restore{"restore"}else{"checkout"}});
-        if restore {
-            request["stamp"] = json!({"created":"2026-12-07T00:00:00.000Z","diff":{"author":"human","restored_from":3}});
-        }
-        let prepared = s.execute("agent.previewImportedVersion", request).unwrap();
-        assert_eq!(s.project, before);
-        assert_eq!(s.sequence_history, history);
-        assert_eq!(s.history.undo.len(), depth);
-        assert_eq!(s.revision, revision);
-        assert!(events.try_recv().is_err());
-        let selected = if restore { 7 } else { 3 };
-        assert_eq!(prepared["version"], selected);
-        let result = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":prepared["preview"]})).unwrap();
-        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].duration, original_duration - delta);
-        assert_eq!(s.history.undo.len(), depth + 1);
-        let info = s.execute("poema.versionInfo", json!({"sequence":sequence.0})).unwrap();
-        assert_eq!(info["currentVersion"], selected);
-        assert_eq!(info["nextVersion"], if restore { 8 } else { 7 });
-        let retained = s.sequence_history.clone();
-        assert_eq!(retained.floors, history.floors);
-        let versions = &retained.versions["p_versions|q_original"];
-        assert_eq!(versions[&1], history.versions["p_versions|q_original"][&1]);
-        assert_eq!(versions[&6], history.versions["p_versions|q_original"][&6]);
-        assert!(versions.contains_key(&3));
-        assert_eq!(versions.len(), if restore { 4 } else { 3 });
-        let published = s.project.clone();
-        let undo_read = s.execute("agent.document", json!({})).unwrap();
-        s.execute("agent.undo", json!({"token":undo_read["token"],"commit":result["commit"]})).unwrap();
-        assert_eq!(s.project, before);
-        assert_eq!(s.sequence_history, retained);
-        let redo_read = s.execute("agent.document", json!({})).unwrap();
-        s.execute("agent.redo", json!({"token":redo_read["token"],"commit":result["commit"]})).unwrap();
-        assert_eq!(s.project, published);
-        assert_eq!(s.sequence_history, retained);
-        for expected in ["agent.commitPreview", "agent.undo", "agent.redo"] {
-            assert_eq!(events.try_recv().unwrap()["command"], expected);
-        }
-        assert!(events.try_recv().is_err());
-        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&retained), false).unwrap();
-        let decoded = filmcraft_format::decode(&bytes).unwrap();
-        assert_eq!(decoded.project, *published);
-        assert_eq!(decoded.history, *retained);
+        prove_imported_history_selection(restore);
     }
+}
+fn prove_imported_history_selection(restore: bool) {
+    let mut s = session();
+    let sequence = s.state.active_sequence.unwrap();
+    s.execute("poema.declareVersionFloor", json!({"sequence":sequence.0,"floor":5})).unwrap();
+    hold(&mut s);
+    decision(&mut s, "agent.discardHeld");
+    let before = s.project.clone();
+    let history = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let original_duration = s.active_sequence().unwrap().video_tracks[0].items[0].duration;
+    let delta = s.active_sequence().unwrap().settings.frame_rate.tick_of(2);
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let (read, source) = imported_target(&mut s, 3);
+    let mut request =
+        json!({"token":read["token"],"preview":source["preview"],"sequence":sequence.0,"version":3,"action":if restore{"restore"}else{"checkout"}});
+    if restore {
+        request["stamp"] = json!({"created":"2026-12-07T00:00:00.000Z","diff":{"author":"human","restored_from":3}});
+    }
+    let prepared = s.execute("agent.previewImportedVersion", request).unwrap();
+    assert_eq!(s.project, before);
+    assert_eq!(s.sequence_history, history);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+    assert!(events.try_recv().is_err());
+    let selected = if restore { 7 } else { 3 };
+    assert_eq!(prepared["version"], selected);
+    let result = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":prepared["preview"]})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].duration, original_duration - delta);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let info = s.execute("poema.versionInfo", json!({"sequence":sequence.0})).unwrap();
+    assert_eq!(info["currentVersion"], selected);
+    assert_eq!(info["nextVersion"], if restore { 8 } else { 7 });
+    let retained = s.sequence_history.clone();
+    assert_eq!(retained.floors, history.floors);
+    let versions = &retained.versions["p_versions|q_original"];
+    assert_eq!(versions[&1], history.versions["p_versions|q_original"][&1]);
+    assert_eq!(versions[&6], history.versions["p_versions|q_original"][&6]);
+    assert!(versions.contains_key(&3));
+    assert_eq!(versions.len(), if restore { 4 } else { 3 });
+    let published = s.project.clone();
+    let undo_read = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":undo_read["token"],"commit":result["commit"]})).unwrap();
+    assert_eq!(s.project, before);
+    assert_eq!(s.sequence_history, retained);
+    let redo_read = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.redo", json!({"token":redo_read["token"],"commit":result["commit"]})).unwrap();
+    assert_eq!(s.project, published);
+    assert_eq!(s.sequence_history, retained);
+    for expected in ["agent.commitPreview", "agent.undo", "agent.redo"] {
+        assert_eq!(events.try_recv().unwrap()["command"], expected);
+    }
+    assert!(events.try_recv().is_err());
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&retained), false).unwrap();
+    let decoded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(decoded.project, *published);
+    assert_eq!(decoded.history, *retained);
 }
 #[test]
 fn imported_history_refuses_foreign_unreserved_stale_editor_and_replacement_requests_atomically() {
