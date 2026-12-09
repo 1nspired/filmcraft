@@ -206,3 +206,5 @@ The pending-finish supersession cases in
 are original @1nspired work, licensed MIT OR Apache-2.0. They construct projects
 in memory with the existing `session()` / `hold()` helpers and native commands.
 No external media, bundled asset, binary fixture or client project is added.
+
+Native walked-trip synthetic state in poema_versions_tests.rs and poema_extension_tests.rs: original generated in-memory JSON/session fixtures by @1nspired, MIT OR Apache-2.0; no client material.

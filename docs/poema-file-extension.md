@@ -448,3 +448,18 @@ the command.
 This adds no persisted field or extension migration. The existing writer floor,
 reserved v11, upstream schema and craft-libs revision stay unchanged. The
 existing Unix-only managed-file lease policy also stays unchanged.
+
+
+## Operational walked-trip state (v13)
+
+`poema.walk.v1` on a managed sequence stores its bounded current department,
+ordered stop receipts, staging, retry count, paced wait and cumulative tally.
+It is command-owned Project state and participates in normal native Undo,
+save/copy/reopen and autosave. It is separate from the immutable picture/sound
+cut and catalog record: opening a department never rewrites an archived cut.
+Its signature exclusion is identical in scope to the operational held pointer;
+picture, sound, sources, carriers, other annotations and catalog remain signed.
+Archived snapshots retain their original trip data; future cut publication
+cannot mutate them. Historical cut selection retains the live trip state.
+Current or archive-only trip data requires extension v13; v11 stays reserved.
+No upstream schema/dependency/UI/renderer change. Managed files remain Unix-only.
