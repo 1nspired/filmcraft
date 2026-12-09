@@ -28,8 +28,9 @@ use crate::loudness::{LoudnessMeter, LoudnessSummary};
 /// Settings of the optional glue compressor before the limiter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlueSettings {
-    /// Threshold relative to the loudness target (dB). −6 means "6 dB under the target".
-    pub threshold_rel_db: f32,
+    /// Sample-peak level (dBFS) at the compressor, i.e. on the programme after the input gain
+    /// has brought it near the target, where compression starts.
+    pub threshold_db: f32,
     pub ratio: f32,
     pub knee_db: f32,
     pub attack_ms: f32,
@@ -38,7 +39,7 @@ pub struct GlueSettings {
 
 impl Default for GlueSettings {
     fn default() -> Self {
-        GlueSettings { threshold_rel_db: 6.0, ratio: 2.0, knee_db: 6.0, attack_ms: 30.0, release_ms: 250.0 }
+        GlueSettings { threshold_db: -18.0, ratio: 2.0, knee_db: 6.0, attack_ms: 30.0, release_ms: 250.0 }
     }
 }
 
@@ -62,6 +63,113 @@ impl Default for MasterSettings {
     fn default() -> Self {
         MasterSettings { target_lufs: -23.0, ceiling_dbtp: -1.0, tolerance_lu: 0.1, limiter_release_ms: 60.0, glue: None }
     }
+}
+
+/// A film's master, as stored with the film and applied by the export. This is the one shape
+/// the film field, the export stage and Poema's settings publisher are built to.
+///
+/// | Field | Type | Unit | Range | Default |
+/// |---|---|---|---|---|
+/// | `target_lufs` | `Option<f64>` | LUFS, integrated | −36 … −6 | `None` = keep the mix's own loudness |
+/// | `ceiling_dbtp` | `f64` | dBTP, true peak | −6 … −0.1 | −1 |
+/// | `dynamics` | `Option<FilmDynamics>` | | | `None` = limiter only |
+///
+/// A film with no target and no dynamics has no master (store `None` for the whole field).
+/// The bar is fixed, not stored: integrated loudness within [`FILM_TOLERANCE_LU`] of the target,
+/// true peak at or under the ceiling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilmMaster {
+    pub target_lufs: Option<f64>,
+    pub ceiling_dbtp: f64,
+    pub dynamics: Option<FilmDynamics>,
+}
+
+/// The film master's optional compressor, before the limiter.
+///
+/// | Field | Type | Unit | Range | Default |
+/// |---|---|---|---|---|
+/// | `threshold_db` | `f64` | dBFS sample peak, on the programme at the target | −36 … 0 | −18 |
+/// | `ratio` | `f64` | x:1 | 1 … 20 | 3 |
+/// | `attack_ms` | `f64` | ms | 0.01 … 2000 | 20 |
+/// | `release_ms` | `f64` | ms | 1 … 9000 | 250 |
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilmDynamics {
+    pub threshold_db: f64,
+    pub ratio: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+}
+
+impl Default for FilmDynamics {
+    fn default() -> Self {
+        FilmDynamics { threshold_db: -18.0, ratio: 3.0, attack_ms: 20.0, release_ms: 250.0 }
+    }
+}
+
+impl Default for FilmMaster {
+    fn default() -> Self {
+        FilmMaster { target_lufs: None, ceiling_dbtp: -1.0, dynamics: None }
+    }
+}
+
+/// The bar's loudness tolerance for a film master (LU).
+pub const FILM_TOLERANCE_LU: f64 = 0.1;
+
+impl FilmMaster {
+    /// Whether the settings are inside their ranges (finite, and something to do).
+    pub fn is_valid(&self) -> bool {
+        let inside = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
+        self.target_lufs.is_none_or(|t| inside(t, -36.0, -6.0))
+            && inside(self.ceiling_dbtp, -6.0, -0.1)
+            && self.dynamics.is_none_or(|d| {
+                inside(d.threshold_db, -36.0, 0.0) && inside(d.ratio, 1.0, 20.0) && inside(d.attack_ms, 0.01, 2000.0) && inside(d.release_ms, 1.0, 9000.0)
+            })
+            && (self.target_lufs.is_some() || self.dynamics.is_some())
+    }
+
+    /// The master settings for a mix measured at `mix_integrated_lufs` (used only when the film
+    /// keeps the mix's own loudness; rounded to 0.1 LU so the target is stable across renders).
+    pub fn master_settings(&self, mix_integrated_lufs: f64) -> MasterSettings {
+        MasterSettings {
+            target_lufs: self.target_lufs.unwrap_or((mix_integrated_lufs * 10.0).round() / 10.0),
+            ceiling_dbtp: self.ceiling_dbtp,
+            tolerance_lu: FILM_TOLERANCE_LU,
+            limiter_release_ms: MasterSettings::default().limiter_release_ms,
+            glue: self.dynamics.map(|d| GlueSettings {
+                threshold_db: d.threshold_db as f32,
+                ratio: d.ratio as f32,
+                knee_db: 6.0,
+                attack_ms: d.attack_ms as f32,
+                release_ms: d.release_ms as f32,
+            }),
+        }
+    }
+}
+
+/// Master a film's mix with its stored [`FilmMaster`]. Refuses settings outside their ranges
+/// with [`MasterError::BadSettings`]; otherwise as [`master`].
+pub fn master_film(input: &[&[f32]], sample_rate: f64, film: &FilmMaster) -> Result<(Vec<Vec<f32>>, MasterReport), MasterError> {
+    if !film.is_valid() {
+        return Err(MasterError::BadSettings);
+    }
+    let target = match film.target_lufs {
+        Some(t) => t,
+        None => {
+            if !(sample_rate.is_finite() && sample_rate > 0.0) {
+                return Err(MasterError::BadSampleRate);
+            }
+            if input.first().is_none_or(|c| c.is_empty()) {
+                return Err(MasterError::Empty);
+            }
+            let mut m = LoudnessMeter::new(sample_rate, input.len());
+            m.process(input);
+            m.integrated()
+        }
+    };
+    if !target.is_finite() {
+        return Err(MasterError::Silent);
+    }
+    master(input, sample_rate, &film.master_settings(target))
 }
 
 /// How a master was reached, with the measurements before and after.
@@ -160,9 +268,7 @@ fn render(input: &[&[f32]], sr: f64, s: &MasterSettings, gain_db: f64, lim_ceili
     let g = gain(gain_db);
     let mut glue = s.glue.map(|gs| {
         let mut c = Compressor::new(sr as f32, nch);
-        // The compressor's detector reads sample peaks in dBFS; place its threshold relative to
-        // where a programme at the target sits (a sine at the target peaks about 3 dB above it).
-        c.set_param("threshold", (s.target_lufs as f32 + 3.0 - gs.threshold_rel_db).clamp(-60.0, 0.0));
+        c.set_param("threshold", gs.threshold_db.clamp(-60.0, 0.0));
         c.set_param("ratio", gs.ratio);
         c.set_param("knee", gs.knee_db);
         c.set_param("attack", gs.attack_ms);
@@ -355,6 +461,32 @@ mod tests {
         assert!(rep.passes >= 1);
         let m = measure(&out, sr);
         assert!(m.true_peak_dbtp <= -1.0 && (m.integrated_lufs + 10.5).abs() <= 0.1);
+    }
+
+    #[test]
+    fn film_master_maps_and_checks_its_ranges() {
+        let sr = 48_000.0;
+        let x = programme(sr, 12.0, 5);
+        let inp = measure(&x, sr);
+        // Dynamics without a target keep the mix's own loudness.
+        let keep = FilmMaster { dynamics: Some(FilmDynamics::default()), ..FilmMaster::default() };
+        let (out, rep) = master_film(&refs(&x), sr, &keep).unwrap_or_else(|e| panic!("{e}"));
+        let m = measure(&out, sr);
+        assert!((m.integrated_lufs - inp.integrated_lufs).abs() <= 0.15 && m.true_peak_dbtp <= -1.0, "{m:?}");
+        assert!(rep.settings.glue.is_some());
+        let film = FilmMaster { target_lufs: Some(-16.0), ceiling_dbtp: -2.0, dynamics: None };
+        let (out, _) = master_film(&refs(&x), sr, &film).unwrap_or_else(|e| panic!("{e}"));
+        let m = measure(&out, sr);
+        assert!((m.integrated_lufs + 16.0).abs() <= 0.1 && m.true_peak_dbtp <= -2.0);
+        for bad in [
+            FilmMaster::default(),
+            FilmMaster { target_lufs: Some(-3.0), ..FilmMaster::default() },
+            FilmMaster { target_lufs: Some(-16.0), ceiling_dbtp: 0.0, dynamics: None },
+            FilmMaster { target_lufs: Some(f64::NAN), ..FilmMaster::default() },
+            FilmMaster { target_lufs: Some(-16.0), ceiling_dbtp: -1.0, dynamics: Some(FilmDynamics { ratio: 0.5, ..FilmDynamics::default() }) },
+        ] {
+            assert_eq!(master_film(&refs(&x), sr, &bad).unwrap_err(), MasterError::BadSettings, "{bad:?}");
+        }
     }
 
     #[test]
