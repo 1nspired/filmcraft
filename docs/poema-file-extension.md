@@ -1,5 +1,18 @@
 # Poema essential state in fcproj files
 
+Camera-program work in development uses extension **v14** for the native
+`poema.cameraProgram.v1` component bindings, virtual/stored presentation,
+independent link/sync intent, import-conform residuals and offset receipts.
+The audible source/record clocks stay in ordinary native audio clips. Current
+or archived camera-program state requires v14; a mislabeled older extension
+refuses. Files without this feature retain their prior writer version. The
+v7 floor, reserved v11, v12 audio auditions, v13 trips, Unix lease restriction
+and upstream schema/craft-libs numbers remain unchanged. This family is not
+qualified until its import, Undo, persistence and render proofs pass.
+The existing audio-audition hostile future-version input advances v14 to v15;
+every refusal assertion stays unchanged. A separate codec test preserves
+current and archived-only camera bindings and rejects a v13 downgrade.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
@@ -481,3 +494,18 @@ An already-diverged base refuses. An archived or held import without a native
 sequence record still needs its bootstrap proof. This adds no persisted field,
 extension migration, renderer, dependency, UI or upstream schema change. The
 v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
+
+## Bound camera-program editing and receipt retention
+
+Every native clone-and-check edit validates camera bindings, including ordinary
+FilmCraft trims. An edit that strands virtual sound refuses before project,
+Undo or journal publication. Edit bound picture and sound together, or use the
+existing camera-audio materialization command before independent edits. Ordinary
+unbound sequences retain FilmCraft behavior.
+
+The current camera program keeps a recent receipt suffix within both 256 entries
+and 128 KiB of total serialized camera metadata. A new offset rotates the oldest
+receipts instead of permanently disabling later offsets or materialization.
+Undo and immutable essential-history snapshots retain their own prior receipt
+values; the current suffix is not a complete historical ledger. Fresh import
+still enforces its existing receipt bounds. No extension version changes.
