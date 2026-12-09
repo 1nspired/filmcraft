@@ -47,6 +47,140 @@ pub(crate) fn signature(project: &Project, id: ItemId) -> Result<String> {
         crate::native_document::bounded_json(&(item, media, &project.settings, &project.luts, &project.source_graphics, &project.narrations, project.next_id))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
+fn sequence_record(item: &filmcraft_project::ProjectItem) -> Result<Value> {
+    let text = item.metadata.get(crate::poema_sequences::RECORD_KEY).ok_or_else(|| bad(CMD, "sequence filing requires its initialized native catalog"))?;
+    if text.len() > 32768 {
+        return Err(bad(CMD, "sequence record exceeds its bound"));
+    }
+    let record: Value = serde_json::from_str(text).map_err(|e| bad(CMD, e.to_string()))?;
+    if record["schema"] != 1 || !record["props"].is_object() {
+        return Err(bad(CMD, "native sequence record is malformed"));
+    }
+    Ok(record)
+}
+fn without_filing(mut record: Value) -> Value {
+    if let Some(props) = record["props"].as_object_mut() {
+        props.remove("bin");
+        props.remove("superseded");
+    }
+    record
+}
+fn same_record_except_filing(a: &filmcraft_project::ProjectItem, b: &filmcraft_project::ProjectItem) -> Result<bool> {
+    if a.metadata.get(crate::poema_sequences::RECORD_KEY) == b.metadata.get(crate::poema_sequences::RECORD_KEY) {
+        return Ok(true);
+    }
+    Ok(without_filing(sequence_record(a)?) == without_filing(sequence_record(b)?))
+}
+/// Archives keep their original full-item hashes. Only the current catalog's
+/// bin/superseded fields may differ; all other bytes, media and allocator state
+/// still pass through the original signature algorithm.
+fn matches_archived_filing(project: &Project, id: ItemId, archived: &SequenceVersion) -> Result<bool> {
+    if archived.signature == signature(project, id)? {
+        return Ok(true);
+    }
+    if archived.native_sequence != id || archived.signature != signature(&archived.snapshot, id)? {
+        return Err(bad(CMD, "immutable native archive signature is inconsistent"));
+    }
+    let current = project.item(id).ok_or_else(|| bad(CMD, "sequence missing"))?;
+    let prior = archived.snapshot.item(id).ok_or_else(|| bad(CMD, "archived sequence missing"))?;
+    if !same_record_except_filing(current, prior)? {
+        return Ok(false);
+    }
+    let Some(original) = prior.metadata.get(crate::poema_sequences::RECORD_KEY) else { return Ok(false) };
+    let mut normalized = project.clone();
+    normalized.item_mut(id).ok_or_else(|| bad(CMD, "sequence missing"))?.metadata.insert(crate::poema_sequences::RECORD_KEY.into(), original.clone());
+    Ok(archived.signature == signature(&normalized, id)?)
+}
+/// Bin filing belongs to the current catalog, like the catalog retained by
+/// historical checkout. Adopting a held cut must keep that current filing.
+fn retain_filing(current: &filmcraft_project::ProjectItem, selected: &mut filmcraft_project::ProjectItem) -> Result<()> {
+    if current.metadata.get(crate::poema_sequences::RECORD_KEY) == selected.metadata.get(crate::poema_sequences::RECORD_KEY) {
+        return Ok(());
+    }
+    if !current.metadata.contains_key(crate::poema_sequences::RECORD_KEY) || !selected.metadata.contains_key(crate::poema_sequences::RECORD_KEY) {
+        return Err(bad(CMD, "held filing across an uninitialized catalog needs its import proof"));
+    }
+    let source = sequence_record(current)?;
+    let mut target = sequence_record(selected)?;
+    if source["project_id"] != target["project_id"] || source["sequence_id"] != target["sequence_id"] {
+        return Err(bad(CMD, "held filing must retain its native editorial identity"));
+    }
+    let props = target["props"].as_object_mut().ok_or_else(|| bad(CMD, "native sequence props missing"))?;
+    for key in ["bin", "superseded"] {
+        props.remove(key);
+        if let Some(value) = source["props"].get(key) {
+            props.insert(key.into(), value.clone());
+        }
+    }
+    selected.metadata.insert(crate::poema_sequences::RECORD_KEY.into(), serde_json::to_string(&target).map_err(|e| bad(CMD, e.to_string()))?);
+    Ok(())
+}
+pub(crate) fn file_sequence(s: &mut Session, p: &Value) -> Result<Value> {
+    const FILE: &str = "poema.fileSequence";
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Request {
+        sequence: u64,
+        project_id: String,
+        sequence_id: String,
+        to_bin: String,
+    }
+    crate::project_owner::writable(s)?;
+    if crate::native_document::bounded_json(p)?.len() > 4096 {
+        return Err(bad(FILE, "sequence filing request exceeds its bound"));
+    }
+    let r: Request = serde_json::from_value(p.clone()).map_err(|e| bad(FILE, e.to_string()))?;
+    if r.to_bin.is_empty() || r.to_bin.len() > 160 || !r.to_bin.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)) {
+        return Err(bad(FILE, "sequence filing needs a bounded bin identifier"));
+    }
+    let id = ItemId(r.sequence);
+    let a = required(&s.project, id)?;
+    if a.project != r.project_id || a.alias != r.sequence_id {
+        return Err(bad(FILE, "sequence filing must match its native editorial identity"));
+    }
+    let item = s.project.item(id).ok_or_else(|| bad(FILE, "sequence missing"))?;
+    let mut record = sequence_record(item)?;
+    if record["project_id"] != r.project_id || record["sequence_id"] != r.sequence_id {
+        return Err(bad(FILE, "sequence filing catalog has a different native identity"));
+    }
+    let mut held = if item.metadata.get(HELD).is_some_and(|text| text != "null") { Some(pending(&s.project, id)?) } else { None };
+    if let Some(held) = &held {
+        if held.base != signature(&s.project, id)? {
+            return Err(bad(FILE, "cut/media/allocator changed since proposal"));
+        }
+        let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(FILE, e))?;
+        let candidate =
+            s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&held.version)).ok_or_else(|| bad(FILE, "held native graph is missing"))?;
+        let mut selected = candidate.snapshot.item(id).ok_or_else(|| bad(FILE, "held native sequence missing"))?.clone();
+        retain_filing(item, &mut selected)?;
+    }
+    let props = record["props"].as_object_mut().ok_or_else(|| bad(FILE, "native sequence props missing"))?;
+    props.insert("bin".into(), json!(r.to_bin));
+    if r.to_bin.starts_with("b_mom_") {
+        props.remove("superseded");
+    }
+    if sequence_record(item)? == record {
+        return Ok(json!({"changed":false}));
+    }
+    let mut next = (*s.project).clone();
+    next.item_mut(id)
+        .ok_or_else(|| bad(FILE, "sequence missing"))?
+        .metadata
+        .insert(crate::poema_sequences::RECORD_KEY.into(), serde_json::to_string(&record).map_err(|e| bad(FILE, e.to_string()))?);
+    if let Some(held) = &mut held {
+        held.base = signature(&next, id)?;
+        next.item_mut(id)
+            .ok_or_else(|| bad(FILE, "sequence missing"))?
+            .metadata
+            .insert(HELD.into(), serde_json::to_string(held).map_err(|e| bad(FILE, e.to_string()))?);
+    }
+    preflight(&next, &s.sequence_history)?;
+    s.edit("File Poema sequence", move |project, _| {
+        *project = next;
+        Ok(())
+    })?;
+    Ok(json!({"changed":true}))
+}
 fn retain(history: &mut SequenceHistory, snapshot: Arc<Project>, a: &Address) -> Result<()> {
     let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
     if history.versions.get(&key).is_some_and(|v| v.contains_key(&a.version)) {
@@ -144,7 +278,7 @@ pub(crate) fn captured_project(s: &Session, creations: &Arc<Project>, next: &Arc
             return Err(bad(CMD, "follow publication must allocate the exact next native editorial version"));
         }
         if let Some(prior) = s.sequence_history.versions.get(&key).and_then(|versions| versions.get(&before.version))
-            && prior.signature != signature(basis, *id)?
+            && !matches_archived_filing(basis, *id, prior)?
         {
             return Err(bad(CMD, "unversioned native changes diverged from the immutable prior version; no follow published"));
         }
@@ -265,7 +399,7 @@ pub(crate) fn hold_current(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "standing graph has a different native editorial identity"));
     }
     if let Some(archived) = s.sequence_history.versions.get(&key).and_then(|v| v.get(&current.version))
-        && archived.signature != signature(&s.project, id)?
+        && !matches_archived_filing(&s.project, id, archived)?
     {
         return Err(bad(CMD, "current graph diverged from its immutable version; no hold published"));
     }
@@ -274,13 +408,15 @@ pub(crate) fn hold_current(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let now = s.project.item(id).ok_or_else(|| bad(CMD, "current sequence missing"))?;
     let prior = standing.snapshot.item(id).ok_or_else(|| bad(CMD, "standing sequence missing"))?;
-    if now.name != prior.name || now.metadata.get(crate::poema_sequences::RECORD_KEY) != prior.metadata.get(crate::poema_sequences::RECORD_KEY) {
+    if now.name != prior.name || !same_record_except_filing(now, prior)? {
         return Err(bad(CMD, "catalog changes between standing and current cuts need their separate hold proof"));
     }
     let mut history = (*s.sequence_history).clone();
     retain(&mut history, s.project.clone(), &current)?;
     let mut live = (*s.project).clone();
-    live.items.insert(id, prior.clone());
+    let mut selected = prior.clone();
+    retain_filing(now, &mut selected)?;
+    live.items.insert(id, selected);
     live.sequence(id).ok_or_else(|| bad(CMD, "standing sequence missing"))?.check().map_err(crate::EngineError::Other)?;
     let held = Pending { version: current.version, base: signature(&live, id)?, props };
     live.item_mut(id)
@@ -338,7 +474,8 @@ pub(crate) fn decide(s: &mut Session, p: &Value, approve: bool) -> Result<Value>
     }
     let mut live = (*s.project).clone();
     if approve {
-        let item = archived.snapshot.item(archived.native_sequence).ok_or_else(|| bad(CMD, "held native sequence missing"))?.clone();
+        let mut item = archived.snapshot.item(archived.native_sequence).ok_or_else(|| bad(CMD, "held native sequence missing"))?.clone();
+        retain_filing(s.project.item(id).ok_or_else(|| bad(CMD, "sequence missing"))?, &mut item)?;
         live.items.insert(id, item);
         live.next_id = live.next_id.max(archived.snapshot.next_id);
     }
