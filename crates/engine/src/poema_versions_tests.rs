@@ -899,3 +899,104 @@ fn private_history_draft_rejects_incomplete_or_foreign_final_stamps_without_publ
         assert_eq!(s.revision, revision);
     }
 }
+
+#[test]
+fn a_new_finish_clears_its_pending_predecessor_in_the_same_preview_commit_and_undo() {
+    let mut s = session();
+    let sequence = s.state.active_sequence.unwrap();
+    let held = hold(&mut s);
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let candidate = archive.versions["p_versions|q_original"][&held["version"].as_u64().unwrap()].clone();
+    let depth = s.history.undo.len();
+    let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+    let info = s.execute("poema.versionInfo", json!({"sequence":sequence.0})).unwrap();
+    let mut meta: Value = serde_json::from_str(&before.item(sequence).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+    meta["root"]["version"] = info["nextVersion"].clone();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let read = s.execute("agent.document", json!({})).unwrap();
+    let preview = s
+        .execute(
+            "agent.previewProject",
+            json!({
+                "token":read["token"], "archiveScopes":[sequence.0],
+                "scopes":[{"sequence":sequence.0,"operations":[
+                    {"command":"poema.clearHeld","params":{"sequence":sequence.0}},
+                    {"command":"timeline.trim","params":{"clip":clip,"edge":"out","deltaFrames":-1}},
+                    {"command":"poema.setSequenceMetadata","params":{"metadata":meta}}
+                ]}]
+            }),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, archive);
+    assert_eq!(s.history.undo.len(), depth);
+    assert!(events.try_recv().is_err());
+    let committed = s.execute("agent.commitPreview", json!({"token":read["token"],"preview":preview["preview"]})).unwrap();
+    let after = s.project.clone();
+    assert_eq!(after.item(sequence).unwrap().metadata[poema_versions::HELD], "null");
+    assert_ne!(after.sequence(sequence), before.sequence(sequence));
+    assert_eq!(s.sequence_history.versions["p_versions|q_original"][&held["version"].as_u64().unwrap()], candidate);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.undo", json!({"token":basis["token"],"commit":committed["commit"]})).unwrap();
+    assert_eq!(crate::native_document::bounded_json(&s.project).unwrap(), crate::native_document::bounded_json(&before).unwrap());
+    assert_eq!(s.sequence_history.versions["p_versions|q_original"][&held["version"].as_u64().unwrap()], candidate);
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    s.execute("agent.redo", json!({"token":basis["token"],"commit":committed["commit"]})).unwrap();
+    assert_eq!(crate::native_document::bounded_json(&s.project).unwrap(), crate::native_document::bounded_json(&after).unwrap());
+    for command in ["agent.commitPreview", "agent.undo", "agent.redo"] {
+        assert_eq!(events.try_recv().unwrap()["command"], command);
+    }
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn superseding_refuses_invalid_or_missing_history_and_a_rejected_batch_keeps_the_pending_pointer() {
+    let mut s = session();
+    let sequence = s.state.active_sequence.unwrap();
+    hold(&mut s);
+    let before = s.project.clone();
+    let archive = s.sequence_history.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    for request in [json!({}), json!({"sequence":-1}), json!({"sequence":u64::MAX}), json!({"sequence":sequence.0,"project":{}})] {
+        assert!(s.execute("poema.clearHeld", request).is_err());
+        assert!(Arc::ptr_eq(&s.project, &before));
+        assert_eq!(s.sequence_history, archive);
+        assert_eq!(s.history.undo.len(), depth);
+        assert_eq!(s.revision, revision);
+    }
+    let basis = s.execute("agent.document", json!({})).unwrap();
+    assert!(
+        s.execute(
+            "agent.previewProject",
+            json!({"token":basis["token"],"scopes":[{"sequence":sequence.0,"operations":[
+                {"command":"poema.clearHeld","params":{"sequence":sequence.0}},
+                {"command":"timeline.trim","params":{"clip":u64::MAX,"edge":"out","deltaFrames":-1}}
+            ]}]})
+        )
+        .is_err()
+    );
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, archive);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+    Arc::make_mut(&mut s.sequence_history).versions.get_mut("p_versions|q_original").unwrap().remove(&2);
+    let missing_archive = s.sequence_history.clone();
+    assert!(s.execute("poema.clearHeld", json!({"sequence":sequence.0})).unwrap_err().to_string().contains("held native graph is missing"));
+    assert!(Arc::ptr_eq(&s.project, &before));
+    assert_eq!(s.sequence_history, missing_archive);
+    assert_eq!(s.history.undo.len(), depth);
+    assert_eq!(s.revision, revision);
+
+    let mut ordinary = Session::default();
+    ordinary.execute("file.openDemoProject", json!({})).unwrap();
+    let before = ordinary.project.clone();
+    let depth = ordinary.history.undo.len();
+    let sequence = ordinary.state.active_sequence.unwrap();
+    assert!(ordinary.execute("poema.clearHeld", json!({"sequence":sequence.0})).is_err());
+    assert!(Arc::ptr_eq(&ordinary.project, &before));
+    assert_eq!(ordinary.history.undo.len(), depth);
+    assert!(ordinary.sequence_history.is_empty());
+}
