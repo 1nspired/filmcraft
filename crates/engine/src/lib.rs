@@ -14,6 +14,8 @@ pub mod aaf_omf;
 pub mod agent_bridge;
 mod agent_follow;
 mod agent_preview;
+#[cfg(test)]
+mod agent_preview_bound_tests;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
