@@ -897,6 +897,17 @@ pub(crate) fn draft_source(s: &Session, sequence: ItemId, version: u64) -> Resul
     Ok(source)
 }
 
+/// Retain a command-built legacy target only inside a normal historical draft.
+/// Reuse every imported-selection and archive-selection guard, but keep the live
+/// current project as the draft's publication basis and original editor state.
+pub(crate) fn imported_draft_source(s: &Session, snapshot: Arc<Project>, params: &Value) -> Result<Session> {
+    let selection: SelectVersion = serde_json::from_value(params.clone()).map_err(|e| bad("agent.previewImportedVersionDraft", e.to_string()))?;
+    let mut source = imported_selection(s, snapshot, params, false)?;
+    source.project = s.project.clone();
+    source.state = s.state.clone();
+    draft_source(&source, ItemId(selection.sequence), selection.version)
+}
+
 pub(crate) fn checkout(s: &mut Session, p: &Value) -> Result<Value> {
     select_version(s, p, false)
 }

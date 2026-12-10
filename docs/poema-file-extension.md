@@ -510,6 +510,10 @@ unproved history refuses before publication. Current source/record conformance,
 rich-profile and residual-edit fences remain in force. This is separate from
 full historical-version import and does not qualify the UI202-held work.
 
+### Command-built retained historical agent drafts
+
+`agent.previewImportedVersionDraft` accepts only an original ticket, a scoped command-created preview, and the exact sequence/version address. It uses the same legacy-floor, immutable standing-checkpoint, namespace and outside-sequence guards as human historical import. The imported target and all amended graphs remain private. Cancellation/discard does not add an archive entry. Final publication requires the existing editor-grounded agent restore stamp; the immutable target and new agent head enter history together with one owned edit. Undo restores the previous current cut while retaining the append-only history. Stale editor/project/history basis, replacement JSON and replay refuse. This uses existing history encoding; no extension or upstream schema version changes.
+
 ## Bound camera-program editing and receipt retention
 
 Every native clone-and-check edit validates camera bindings, including ordinary
