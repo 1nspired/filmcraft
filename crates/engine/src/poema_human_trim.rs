@@ -10,11 +10,7 @@ pub(crate) struct Basis {
     geometry: (TrackId, Tick, Tick, Tick, Tick),
 }
 fn basis(track: TrackId, clip: &TrackItem) -> Option<Basis> {
-    Some(Basis {
-        id: clip.id,
-        alias: clip.identity.as_ref()?.id.clone(),
-        geometry: (track, clip.start, clip.duration, clip.source_in, clip.source_end_offset),
-    })
+    Some(Basis { id: clip.id, alias: clip.identity.as_ref()?.id.clone(), geometry: (track, clip.start, clip.duration, clip.source_in, clip.source_end_offset) })
 }
 
 pub(crate) fn capture(sequence: &Sequence, clips: &[ClipId], human: bool) -> Vec<Basis> {
