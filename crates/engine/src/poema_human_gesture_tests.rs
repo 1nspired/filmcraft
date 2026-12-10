@@ -195,7 +195,12 @@ fn reference(f: &Fixture, family: Family, linked: bool, protect: bool) -> Projec
     }
     if protect {
         for id in targets {
-            q.find_item_mut(id).unwrap().1.identity.as_mut().unwrap().protection = Some("human".into());
+            let identity = q.find_item_mut(id).unwrap().1.identity.as_mut().unwrap();
+            if identity.protection.as_deref().is_some_and(|role| role != "human") {
+                identity.annotations.insert("poema.humanProtection.v1".into(), "true".into());
+            } else {
+                identity.protection = Some("human".into());
+            }
         }
     }
     p.next_id = next;
@@ -253,6 +258,99 @@ family!(add_edit_all24, add_edit_all23976, add_edit_all5994, Family::AddEditAll)
 family!(insert_move24, insert_move23976, insert_move5994, Family::InsertMove);
 family!(vertical_move24, vertical_move23976, vertical_move5994, Family::VerticalMove);
 family!(overwrite_move24, overwrite_move23976, overwrite_move5994, Family::OverwriteMove);
+
+#[test]
+fn prior_nonhuman_roles_survive_every_direct_family_with_an_independent_human_mark() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        for role in ["harness", "rulebook"] {
+            for linked in [false, true] {
+                for family in [
+                    Family::Roll,
+                    Family::Slip,
+                    Family::Slide,
+                    Family::Razor,
+                    Family::AddEdit,
+                    Family::AddEditAll,
+                    Family::InsertMove,
+                    Family::VerticalMove,
+                    Family::OverwriteMove,
+                ] {
+                    let mut f = fixture(FrameRate::new(num, den), nominal, true);
+                    for track in Arc::make_mut(&mut f.session.project).sequence_mut(f.sequence).unwrap().all_tracks_mut() {
+                        for clip in &mut track.items {
+                            clip.identity.as_mut().unwrap().protection = Some(role.into());
+                        }
+                    }
+                    let before = bytes(&f.session.project);
+                    let expected = reference(&f, family, linked, true);
+                    let duration = f.session.project.sequence(f.sequence).unwrap().duration();
+                    let depth = f.session.history.undo.len();
+                    let (command, params) = f.request(family, linked);
+                    f.session.execute(command, params).unwrap();
+                    assert_eq!(bytes(&f.session.project), bytes(&expected), "{family:?} {role} {num}/{den} linked={linked}");
+                    assert_eq!(f.session.history.undo.len(), depth + 1);
+                    assert!(
+                        f.session.project.sequence(f.sequence).unwrap().all_tracks().flat_map(|t| &t.items).all(|c| c
+                            .identity
+                            .as_ref()
+                            .unwrap()
+                            .protection
+                            .as_deref()
+                            == Some(role))
+                    );
+                    assert_eq!(f.session.project.sequence(f.sequence).unwrap().duration(), expected.sequence(f.sequence).unwrap().duration());
+                    if role == "harness" {
+                        assert_eq!(f.session.project.sequence(f.sequence).unwrap().duration(), duration);
+                    }
+                    let after = bytes(&f.session.project);
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join("roles.fcproj");
+                    f.session.execute("file.saveCopy", json!({"path":path})).unwrap();
+                    let mut reopened = Session::default();
+                    reopened.execute("file.open", json!({"path":path})).unwrap();
+                    assert_eq!(bytes(&reopened.project), after);
+                    f.session.execute("edit.undo", json!({})).unwrap();
+                    assert_eq!(bytes(&f.session.project), before);
+                    f.session.execute("edit.redo", json!({})).unwrap();
+                    assert_eq!(bytes(&f.session.project), after);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn carrier_human_intent_keeps_the_managed_role_and_ordinary_assignment_law() {
+    for managed in [false, true] {
+        for role in ["harness", "rulebook"] {
+            let mut f = fixture(FrameRate::FPS_24, 24, managed);
+            let q = Arc::make_mut(&mut f.session.project).sequence_mut(f.sequence).unwrap();
+            let clip = q.audio_tracks[1].items[0].id;
+            q.find_item_mut(clip).unwrap().1.identity.as_mut().unwrap().protection = Some(role.into());
+            let before = bytes(&f.session.project);
+            let duration = f.session.project.sequence(f.sequence).unwrap().duration();
+            let mut identity = f.session.project.sequence(f.sequence).unwrap().find_item(clip).unwrap().1.identity.as_ref().unwrap().clone();
+            identity.protection = Some("human".into());
+            let snap = f.session.execute("agent.snapshot", json!({})).unwrap();
+            let result = f
+                .session
+                .execute(
+                    "agent.apply",
+                    json!({"token":snap["token"],"operations":[{"command":"poema.setCarrier","params":{"clip":clip.0,"identity":identity}}]}),
+                )
+                .unwrap();
+            let q = f.session.project.sequence(f.sequence).unwrap();
+            let current = q.find_item(clip).unwrap().1.identity.as_ref().unwrap();
+            assert_eq!(current.protection.as_deref(), Some(if managed { role } else { "human" }));
+            assert_eq!(current.annotations.get("poema.humanProtection.v1").map(String::as_str), managed.then_some("true"));
+            assert!(current.human_protected());
+            assert_eq!(q.duration(), duration);
+            let snap = f.session.execute("agent.snapshot", json!({})).unwrap();
+            f.session.execute("agent.undo", json!({"token":snap["token"],"commit":result["commit"]})).unwrap();
+            assert_eq!(bytes(&f.session.project), before);
+        }
+    }
+}
 
 #[test]
 fn no_op_locked_and_refused_gestures_do_not_claim_human_edits() {

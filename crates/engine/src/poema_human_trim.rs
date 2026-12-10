@@ -33,7 +33,7 @@ pub(crate) fn protect(sequence: &mut Sequence, before: Vec<Basis>) {
             if after != old.geometry
                 && let Some(identity) = clip.identity.as_mut()
             {
-                identity.protection = Some("human".into());
+                identity.protect_human();
             }
         }
     }
@@ -68,7 +68,7 @@ pub(crate) fn protect_gesture(sequence: &mut Sequence, gesture: Option<Gesture>)
                 None => clip.identity.as_ref().and_then(|i| i.parent.as_ref()).is_some_and(|parent| gesture.aliases.contains(parent)),
             };
             if changed && let Some(identity) = clip.identity.as_mut() {
-                identity.protection = Some("human".into());
+                identity.protect_human();
             }
         }
     }
@@ -128,7 +128,12 @@ mod tests {
         let c = expected.sequence_mut(id).unwrap().find_item_mut(clip).unwrap().1;
         c.duration -= frame;
         if human {
-            c.identity.as_mut().unwrap().protection = Some("human".into());
+            let identity = c.identity.as_mut().unwrap();
+            if identity.protection.as_deref().is_some_and(|value| value != "human") {
+                identity.annotations.insert("poema.humanProtection.v1".into(), "true".into());
+            } else {
+                identity.protection = Some("human".into());
+            }
         }
         expected
     }
@@ -244,7 +249,7 @@ mod tests {
         }
     }
     #[test]
-    fn trimming_a_harness_as_human_updates_its_protection_and_native_program_in_same_undo() {
+    fn trimming_a_harness_as_human_keeps_its_role_and_marks_the_decision_in_same_undo() {
         let (mut session, id, _, _, audio, frame) = fixture();
         let mut project = (*session.project).clone();
         project.sequence_mut(id).unwrap().find_item_mut(audio).unwrap().1.identity.as_mut().unwrap().protection = Some("harness".into());
@@ -254,6 +259,11 @@ mod tests {
         assert!(before.sequence(id).unwrap().duration() > expected.sequence(id).unwrap().duration());
         trim(&mut session, audio);
         assert_eq!(*session.project, expected);
+        let q = session.project.sequence(id).unwrap();
+        let item = q.find_item(audio).unwrap().1;
+        assert_eq!(item.identity.as_ref().unwrap().protection.as_deref(), Some("harness"));
+        assert_eq!(item.identity.as_ref().unwrap().annotations["poema.humanProtection.v1"], "true");
+        assert_eq!(q.duration(), item.end(), "the programme follows the trimmed harness, not the shorter picture");
         session.execute("edit.undo", json!({})).unwrap();
         assert_eq!(*session.project, before);
     }
