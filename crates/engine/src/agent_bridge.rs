@@ -203,6 +203,7 @@ fn allowed(id: &str) -> bool {
             | "poema.trimComponents"
             | "poema.trimProgramme"
             | "poema.removePicture"
+            | "poema.moveProgramme"
             | "poema.setSyncOffset"
             | "poema.bindCameraProgram"
             | "poema.materializeCameraProgram"
@@ -525,6 +526,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.trimComponents", "Trim Edit", crate::poema_linked_trim::apply, true),
         spec("poema.trimProgramme", "Trim picture", crate::poema_linked_trim::programme, true),
         spec("poema.removePicture", "Remove picture", crate::poema_remove::remove, true),
+        spec("poema.moveProgramme", "Move picture with derived captions", crate::commands::move_programme, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
         spec("poema.initializePictureLayout", "Initialize picture layout", crate::poema_framing::initialize, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),

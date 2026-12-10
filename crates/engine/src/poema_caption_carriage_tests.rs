@@ -358,3 +358,66 @@ fn range_and_generated_cue_replacement_keep_guest_captions_in_one_undo_and_reope
         }
     }
 }
+
+#[test]
+fn derived_caption_moves_defer_owned_sentences_but_carry_guests_during_private_geometry() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        for agent in [false, true] {
+            let mut f = fixture(FrameRate::new(num, den), nominal, Family::TrimOut);
+            let q = f.session.project.sequence(f.sequence).unwrap();
+            let owned = q.caption_tracks.iter().find(|t| t.id != f.guest).unwrap().id;
+            let track = q.video_tracks[0].id;
+            let cue =
+                |a: Tick, b: Tick, text: &str| json!({"start":a.0.to_string(),"end":b.0.to_string(),"text":text,"fields":["start","end","text"],"props":{}});
+            f.session
+                .execute("poema.replaceCaptions", json!({"tracks":[{"track":owned.0,"cues":[cue(f.at(4.75),f.at(6.25),"Owned sentence across the cut")]}]}))
+                .unwrap();
+            let before = f.session.project.clone();
+            let guest = f.track().clone();
+            let depth = f.session.history.undo.len();
+            let moves: Vec<_> = f
+                .clips
+                .iter()
+                .skip(1)
+                .map(|id| json!({"clip":id.0,"track":track.0,"time":before.sequence(f.sequence).unwrap().find_item(*id).unwrap().1.start.0-f.at(1.0).0}))
+                .collect();
+            let operations = vec![
+                json!({"command":"timeline.trim","params":{"clip":f.clips[0].0,"edge":"out","mode":"regular","delta":-f.at(1.0).0}}),
+                json!({"command":"poema.moveProgramme","params":{"moves":moves,"linked":false,"insert":false,"copy":false}}),
+                json!({"command":"poema.replaceCaptions","params":{"tracks":[{"track":owned.0,"cues":[cue(f.at(4.0),f.at(4.5),"Regenerated words")]}]}}),
+            ];
+            if agent {
+                let basis = f.session.execute("agent.snapshot", json!({})).unwrap();
+                f.session.execute("agent.apply", json!({"token":basis["token"],"operations":operations})).unwrap();
+            } else {
+                f.session
+                    .edit_group("Picture and regenerated cues", |s| {
+                        for op in operations {
+                            s.execute(op["command"].as_str().unwrap(), op["params"].clone())?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let mut expected = guest;
+            for cue in &mut expected.captions {
+                cue.start -= f.at(1.0);
+            }
+            assert_eq!(*f.track(), expected);
+            let managed = &f.session.project.sequence(f.sequence).unwrap().caption_track(owned).unwrap().captions[0];
+            assert_eq!((managed.start, managed.end(), managed.text.as_str()), (f.at(4.0), f.at(4.5), "Regenerated words"));
+            assert_eq!(f.session.history.undo.len(), depth + 1);
+            let after = serde_json::to_vec(&*f.session.project).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("deferred-owned.fcproj");
+            f.session.execute("file.saveCopy", json!({"path":path})).unwrap();
+            let mut reopened = Session::default();
+            reopened.execute("file.open", json!({"path":path})).unwrap();
+            assert_eq!(serde_json::to_vec(&*reopened.project).unwrap(), after);
+            f.session.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+            f.session.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), after);
+        }
+    }
+}

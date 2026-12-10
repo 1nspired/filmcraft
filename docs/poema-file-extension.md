@@ -558,3 +558,10 @@ moved cut needs to be split first; a locked caption track cannot be moved by
 that edit. Ordinary FilmCraft ripple trims and picture moves use the same
 caption clock law. Disabled sync lock retains the editor's independent clock.
 These commands do not make extra tracks part of Poema's caption evidence.
+
+`poema.moveProgramme` uses the ordinary checked move while deferring only the
+evidenced cue tracks during a private Poema geometry prefix. The host rebuilds
+those cues after the whole prefix, in the same guarded batch and Undo. Extra
+tracks continue to follow every move through the ordinary caption clock law.
+This avoids moving a generated sentence across a temporary cut before its
+replacement is planned. Ordinary FilmCraft moves retain full caption carriage.

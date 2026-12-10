@@ -529,7 +529,23 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
 /// captions that stay, or sit on a locked track) or an entry is not a caption, nothing moves. Not
 /// with `copy`, and not with `insert`, which already carries the sync-locked caption tracks.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    move_with_captions(s, p, false)
+}
+pub(crate) fn move_programme(s: &mut Session, p: &Value) -> Result<Value> {
+    move_with_captions(s, p, true)
+}
+fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Value> {
     const CMD: &str = "timeline.move";
+    let derived = if regenerate {
+        let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+        let owned = crate::poema_captions::owned_tracks(&s.project, sequence)?;
+        if owned.is_empty() || bool_p(p, "copy").unwrap_or(false) || !caption_ids_p(p)?.is_empty() {
+            return Err(bad("poema.moveProgramme", "Picture moves with caption regeneration need owned cue tracks and no caption selection or copy."));
+        }
+        owned
+    } else {
+        Default::default()
+    };
     let rate = s.sequence_rate();
     let df = s.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let mut listed: Vec<(ClipId, TrackId, Tick, bool)> = Vec::new();
@@ -661,6 +677,10 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
+            // Poema regenerates only these evidenced cues after its complete
+            // private geometry prefix. Literal guest tracks still go through
+            // the ordinary native carriage law on every prefix.
+            let deferred: Vec<_> = q.caption_tracks.iter_mut().filter(|t| derived.contains(&t.id)).map(|t| (t.id, std::mem::take(&mut t.captions))).collect();
             // Explicitly selected captions follow the editor's selection delta;
             // leave the automatic picture carriage to handle the other cues.
             let mut explicit = Vec::new();
@@ -675,6 +695,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
                     track.captions.extend(selected);
                     track.sort();
                 }
+            }
+            for (id, cues) in deferred {
+                q.caption_track_mut(id).ok_or(edit::EditError::NoTrack(id))?.captions = cues;
             }
             // all or nothing: captions that cannot go as far as the clips would drift off their dialogue.
             // The ids are checked (they exist, are not locked) even when the clips do not change time.
