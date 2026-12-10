@@ -304,3 +304,34 @@ The MV publisher includes this operation with the new cut and version in one
 preview or rejecting a later operation preserves the old cut and pointer; one
 owned Undo after commit restores both. The command adds no file-format field,
 changes no ordinary sequence default, and grants no file access.
+
+## Waited render reply deadline
+
+An authenticated `engine.execute` wrapper may carry `replyTimeoutMs` for
+`file.exportMedia` with `params.wait: true`, or `agent.renderSequence`,
+`agent.renderVersion`, and `agent.renderCurrent` with `params.export.wait: true`.
+It forwards the caller's existing deadline as a positive integer milliseconds
+(up to the host timer bound, 2147483647). The control server consumes the field
+before sending the command to the UI queue. It never enters engine arguments or
+project state. All other uses refuse before queuing.
+
+Without the field the reply wait stays 60 seconds, including old clients. The
+connection idle timeout, line size, connection count, authentication and ready
+checks are unchanged. A timeout or lost reply does not cancel or replay a
+possibly running command; the owner must read before another edit.
+
+### Waited render reply budgets
+
+`engine.execute` may opt into `replyTimeoutMs` for `file.exportMedia` with
+`wait: true`, or the `agent.renderSequence`, `agent.renderVersion` and
+`agent.renderCurrent` wrappers with `export.wait: true`. This is an explicit
+transport field for every client, including ordinary unmarked FilmCraft
+projects. It is validated before enqueueing and never reaches engine arguments
+or saved project state. Invalid explicit values or non-waited uses refuse
+before any command is queued. Omitting it retains the existing reply budget.
+
+This validation deliberately does not depend on a Poema project marker: a
+request deadline describes the connection, and validating it must not enqueue
+a project-state query or race a project switch. Existing tests cover ordinary
+requests, older render clients without the field, and explicit malformed
+deadlines. No ordinary renderer or project behavior is changed.

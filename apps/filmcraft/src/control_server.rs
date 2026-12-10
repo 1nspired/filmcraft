@@ -206,10 +206,7 @@ fn serve_journal(
         if !ready.load(Ordering::Relaxed) {
             return Some(json!({"ok": false, "error": "FilmCraft is still starting; send the request again"}));
         }
-        let (req, rrx) = ControlRequest::new(method, params);
-        tx.send(req).ok()?;
-        ctx.request_repaint();
-        Some(rrx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"})))
+        dispatch_control(method, params, tx, ctx, Duration::from_secs(60))
     };
 
     if journal.is_some() {
@@ -219,6 +216,33 @@ fn serve_journal(
     }
 
     Ok(())
+}
+
+// The engine wrapper carries a waited render's existing caller deadline. Consume it here:
+// it is transport policy, never an engine parameter or saved project field. Ordinary commands
+// and clients without this field retain the existing reply budget.
+fn dispatch_control(method: String, mut params: Value, tx: &Sender<ControlRequest>, ctx: &egui::Context, ordinary: Duration) -> Option<Value> {
+    let timeout = if let Some(value) = params.as_object_mut().and_then(|p| p.remove("replyTimeoutMs")) {
+        let command = params.get("command").and_then(Value::as_str);
+        let args = &params["params"];
+        let waited = method == "engine.execute"
+            && match command {
+                Some("file.exportMedia") => args["wait"] == true,
+                Some("agent.renderSequence" | "agent.renderVersion" | "agent.renderCurrent") => args["export"]["wait"] == true,
+                _ => false,
+            };
+        let milliseconds = value.as_u64().filter(|v| *v > 0 && *v <= 2_147_483_647);
+        match (waited, milliseconds) {
+            (true, Some(ms)) => Duration::from_millis(ms),
+            _ => return Some(json!({"ok": false, "error": "replyTimeoutMs requires a waited render and a positive bounded integer"})),
+        }
+    } else {
+        ordinary
+    };
+    let (req, rrx) = ControlRequest::new(method, params);
+    tx.send(req).ok()?;
+    ctx.request_repaint();
+    Some(rrx.recv_timeout(timeout).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"})))
 }
 
 /// Serve the shared wire protocol with FilmCraft's request size limit.
