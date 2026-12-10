@@ -158,7 +158,7 @@ fn ordinary(f: &mut Fixture, family: Family) {
     }
 }
 fn check(family: Family, num: u32, den: u32, nominal: i64, agent: bool) {
-    let rate = FrameRate::new(num, den).unwrap();
+    let rate = FrameRate::new(i64::from(num), i64::from(den));
     let mut f = fixture(rate, nominal, family);
     let mut reference = Fixture { session: Session::default(), sequence: f.sequence, source: f.source, guest: f.guest, clips: f.clips.clone(), rate, nominal };
     reference.session.project = f.session.project.clone();
