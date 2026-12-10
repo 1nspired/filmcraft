@@ -1,6 +1,7 @@
 //! Synthetic generator clips and carrier evidence authored by @1nspired.
 //! Independent edit-algebra geometry, plus an explicit per-gesture target set.
-use crate::{Session, edit};
+use crate::Session;
+use filmcraft_edit as edit;
 use filmcraft_project::{ClipId, ClipIdentity, HandoffSpan, ItemId, ProgramExtentPolicy, Project, SequenceSettings, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde_json::{Value, json};
@@ -187,7 +188,8 @@ fn reference(f: &Fixture, family: Family, linked: bool, protect: bool) -> Projec
             }
         }
         Family::VerticalMove => {
-            edit::move_items(q, &[(f.video[1], q.video_tracks[1].id, f.at(2))], false, &mut ctx).unwrap();
+            let track = q.video_tracks[1].id;
+            edit::move_items(q, &[(f.video[1], track, f.at(2))], false, &mut ctx).unwrap();
             targets.insert(f.video[1]);
         }
     }
@@ -322,8 +324,8 @@ fn canonical(f: &mut Fixture) {
         .get_mut(&f.sequence)
         .unwrap()
         .metadata
-        .insert(filmcraft_project::component_links::COMPONENT_LINKS_KEY.into(), json!({"schema":1,"groups":groups}).to_string());
-    filmcraft_project::component_links::ComponentLinks::read(&f.session.project, f.sequence).unwrap().unwrap();
+        .insert(filmcraft_project::COMPONENT_LINKS_KEY.into(), json!({"schema":1,"groups":groups}).to_string());
+    filmcraft_project::ComponentLinks::read(&f.session.project, f.sequence).unwrap().unwrap();
 }
 
 #[test]
@@ -337,7 +339,7 @@ fn canonical_linked_gestures_protect_their_actual_partners_and_keep_existing_spl
             let (command, params) = f.request(family, true);
             f.session.execute(command, params).unwrap();
             assert_eq!(bytes(&f.session.project), bytes(&expected));
-            filmcraft_project::component_links::ComponentLinks::read(&f.session.project, f.sequence).unwrap().unwrap();
+            filmcraft_project::ComponentLinks::read(&f.session.project, f.sequence).unwrap().unwrap();
             f.session.execute("edit.undo", json!({})).unwrap();
             assert_eq!(bytes(&f.session.project), before);
         }
