@@ -77,6 +77,8 @@ mod poema_framing;
 mod poema_framing_tests;
 #[cfg(test)]
 mod poema_hold_current_tests;
+#[cfg(test)]
+mod poema_human_gesture_tests;
 mod poema_human_trim;
 mod poema_interchange;
 mod poema_linked_trim;

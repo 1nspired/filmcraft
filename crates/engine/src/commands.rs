@@ -665,6 +665,7 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
             })
             .collect())
     };
+    let human = !s.agent_bridge.staging;
     let copied = if copy {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
         s.edit_sequence(label, |q, ctx, st| {
@@ -677,6 +678,7 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
     } else {
         s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
+            let protection = crate::poema_human_trim::capture_gesture(q, &destinations.iter().map(|m| m.0).collect::<Vec<_>>(), human);
             // Explicit caption selection is authoritative: unselected cues stay
             // put, even across a cut. Without a caption selection, the shared
             // picture carriage law moves sync-locked literal cues.
@@ -702,6 +704,7 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
                     Err(e) => return Err(e.into()),
                 }
             }
+            crate::poema_human_trim::protect_gesture(q, protection);
             Ok(())
         })?;
         Vec::new()
@@ -2770,19 +2773,33 @@ fn build() -> Vec<CommandSpec> {
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
+            let human = !s.agent_bridge.staging;
             let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor_items(q, &sel, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor_items(q, &sel, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor(q, &tg, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor(q, &tg, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             };
             Ok(json!({"cuts": n.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let human = !s.agent_bridge.staging;
             let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
+                let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
                 let mut n = edit::razor(q, &[], t, ctx);
                 n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
+                crate::poema_human_trim::protect_gesture(q, protection);
                 Ok(n)
             })?;
             Ok(json!({"cuts": n.len()}))
@@ -3613,8 +3630,10 @@ fn build() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             // `followLinks: false` rolls only this pair; the default clamps linked cuts together.
             let follow = s.state.linked_selection && p.get("followLinks").and_then(Value::as_bool).unwrap_or(true);
+            let human = !s.agent_bridge.staging;
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
                 let pairs = linked_roll_pairs(q, l, r, follow);
+                let protection = crate::poema_human_trim::capture_gesture(q, &pairs.iter().flat_map(|(l, r)| [*l, *r]).collect::<Vec<_>>(), human);
                 let linked = pairs.len() > 1;
                 let d = clamp_roll_linked(q, &pairs, d, ctx)?;
                 if d != Tick::ZERO {
@@ -3622,6 +3641,7 @@ fn build() -> Vec<CommandSpec> {
                         edit::roll(q, pl, pr, d, ctx)?;
                     }
                 }
+                crate::poema_human_trim::protect_gesture(q, protection);
                 Ok((d, pairs.len(), linked))
             })?;
             Ok(json!({"delta": x.0, "pairs": n, "linked": linked}))
@@ -3630,7 +3650,13 @@ fn build() -> Vec<CommandSpec> {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.slip", "need `clip`"))?;
             let d = slip_delta_p(s, p);
             let clips = with_links(s, &[c]);
-            s.edit_sequence("Slip", |q, ctx, _| slip_linked(q, ctx, &clips, d))?;
+            let human = !s.agent_bridge.staging;
+            s.edit_sequence("Slip", |q, ctx, _| {
+                let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
+                slip_linked(q, ctx, &clips, d)?;
+                crate::poema_human_trim::protect_gesture(q, protection);
+                Ok(())
+            })?;
             Ok(Value::Null)
         }),
         // What `timeline.slip` with the same params would do, without editing: the Slip Monitor
@@ -3648,13 +3674,17 @@ fn build() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             let clips = with_links(s, &[c]);
             // clamp across all linked partners, then slide them by the common delta
+            let human = !s.agent_bridge.staging;
             s.edit_sequence("Slide", |q, ctx, _| {
                 let unlocked: Vec<ClipId> =
                     clips.iter().copied().filter(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect();
                 if unlocked.is_empty() {
                     return Err(edit::EditError::Locked.into());
                 }
-                Ok(edit::slide_items(q, &unlocked, d, ctx)?)
+                let protection = crate::poema_human_trim::capture_gesture(q, &unlocked, human);
+                let applied = edit::slide_items(q, &unlocked, d, ctx)?;
+                crate::poema_human_trim::protect_gesture(q, protection);
+                Ok(applied)
             })?;
             Ok(Value::Null)
         }),
@@ -3675,12 +3705,23 @@ fn build() -> Vec<CommandSpec> {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
+            let human = !s.agent_bridge.staging;
             let n = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor_items(q, &clips, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
+                    let n = edit::razor_items(q, &clips, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             } else {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor(q, &tracks, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor(q, &tracks, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             };
             Ok(json!({"cuts": n.len()}))
         }),
