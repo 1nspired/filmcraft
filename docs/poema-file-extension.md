@@ -528,3 +528,40 @@ receipts instead of permanently disabling later offsets or materialization.
 Undo and immutable essential-history snapshots retain their own prior receipt
 values; the current suffix is not a complete historical ledger. Fresh import
 still enforces its existing receipt bounds. No extension version changes.
+
+## Caption replacement ownership
+
+`poema.replaceCaptions` replaces the complete track set named by
+`poema.captionItems.v1`, which must still exist in the sequence. Other caption
+tracks are outside that command's ownership: their cues, style, language,
+settings and position in the track list remain unchanged. Naming an extra
+track, omitting an evidenced track, or targeting a missing track refuses the
+whole edit.
+
+Replacement preserves the existing style of each owned track and changes only
+its cues and editorial evidence. Fresh `poema.importCaptions` still requires
+empty default-style tracks for its own targets. Cue replacement remains one
+Undo step; a no-op does not add one. This changes neither the project format
+nor the extension version, and does not authorize Poema to export or regenerate
+a person's extra caption track.
+
+Optional cue evidence `fixes` is an ordered list of transcript-fix ids, bounded
+to 2,048 unique, nonempty ids of at most 160 bytes each and covered by the
+existing 256 KiB evidence limit. Attaching that evidence to an otherwise
+unchanged cue preserves its physical caption id. It grants no authority to
+withdraw a transcript correction; the host's person-action policy owns that.
+
+Sync-locked extra caption tracks follow the native caption insert/extract clock
+law through Poema picture ripples. Picture reorders carry cues contained in
+the moved shots while retaining their text, duration and ids. A cue crossing a
+moved cut needs to be split first; a locked caption track cannot be moved by
+that edit. Ordinary FilmCraft ripple trims and picture moves use the same
+caption clock law. Disabled sync lock retains the editor's independent clock.
+These commands do not make extra tracks part of Poema's caption evidence.
+
+`poema.moveProgramme` uses the ordinary checked move while deferring only the
+evidenced cue tracks during a private Poema geometry prefix. The host rebuilds
+those cues after the whole prefix, in the same guarded batch and Undo. Extra
+tracks continue to follow every move through the ordinary caption clock law.
+This avoids moving a generated sentence across a temporary cut before its
+replacement is planned. Ordinary FilmCraft moves retain full caption carriage.
