@@ -90,7 +90,56 @@ fn store(project: &mut Project, sequence: filmcraft_project::ItemId, program: &P
     project.item_mut(sequence).ok_or(EngineError::NoSequence)?.metadata.insert(KEY.into(), raw);
     Ok(())
 }
+// Receipt ranges and clocks describe past observations, not current geometry.
+// Never execute their target or re-census today's cut while importing history.
+fn validate_receipts(program: &Program) -> Result<()> {
+    const FIELDS: [&str; 13] = [
+        "id",
+        "range_in",
+        "range_out",
+        "fps",
+        "target_frames",
+        "expected",
+        "already_correct",
+        "corrected",
+        "materialized",
+        "unresolved",
+        "verified_after",
+        "complete",
+        "because",
+    ];
+    if program.receipts.len() > 256 || !program.receipts_present && !program.receipts.is_empty() {
+        return Err(bad(BIND, "camera receipt history needs a bounded array with explicit field presence"));
+    }
+    for r in &program.receipts {
+        let valid = r.as_object().is_some_and(|m| m.len() == FIELDS.len() && FIELDS.iter().all(|key| m.contains_key(*key)))
+            && r["id"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 160)
+            && r["range_in"].as_f64().is_some_and(|v| v.is_finite() && v >= 0.0)
+            && r["range_out"].as_f64().is_some_and(|v| v.is_finite() && v > r["range_in"].as_f64().unwrap_or(f64::INFINITY))
+            && r["fps"].as_f64().is_some_and(|v| v.is_finite() && v > 0.0)
+            && r["target_frames"].as_i64().is_some_and(|v| v.unsigned_abs() <= 240)
+            && r["complete"].is_boolean()
+            && (r["because"].is_null() || r["because"].as_str().is_some_and(|v| v.len() <= 4096));
+        let count = |key: &str| r[key].as_u64().filter(|v| *v <= 9_007_199_254_740_991);
+        let [Some(expected), Some(already), Some(corrected), Some(materialized), Some(unresolved), Some(verified)] =
+            [count("expected"), count("already_correct"), count("corrected"), count("materialized"), count("unresolved"), count("verified_after")]
+        else {
+            return Err(bad(BIND, "camera receipt history has invalid census counts"));
+        };
+        if !valid
+            || expected == 0
+            || already + corrected != expected
+            || verified + unresolved != expected
+            || materialized > expected
+            || r["complete"] != (unresolved == 0)
+        {
+            return Err(bad(BIND, "camera receipt history needs the proved census schema and counts"));
+        }
+    }
+    Ok(())
+}
 fn validate(project: &Project, sequence: filmcraft_project::ItemId, program: &Program) -> Result<()> {
+    validate_receipts(program)?;
     let q = project.sequence(sequence).ok_or(EngineError::NoSequence)?;
     if program.schema != 1 || program.components.is_empty() || program.components.len() > 256 || program.receipts.len() > 256 {
         return Err(bad(BIND, "need a bounded native camera program"));
@@ -562,6 +611,109 @@ mod tests {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(Arc::ptr_eq(&before, &s.project));
     }
+    fn historical_receipt() -> Value {
+        // Original synthetic historical census; deliberately outside today's 0..1s cut.
+        json!({"id":"csr_own_history","range_in":3.01,"range_out":4.01,"fps":59.94,"target_frames":240,"expected":2,"already_correct":1,"corrected":1,"materialized":1,"unresolved":1,"verified_after":1,"complete":false,"because":"Own retained historical decision"})
+    }
+    #[test]
+    fn a_full_imported_receipt_history_can_rotate_without_replaying_old_offsets() {
+        let (mut s, q, _, sound, mut binding) = fixture();
+        let receipts: Vec<_> = (0..256)
+            .map(|index| {
+                let mut receipt = historical_receipt();
+                receipt["id"] = json!(format!("csr_history_{index}"));
+                receipt
+            })
+            .collect();
+        binding["receiptsPresent"] = json!(true);
+        binding["receipts"] = json!(receipts);
+        s.execute(BIND, binding).unwrap();
+        let before = s.project.clone();
+        let source = before.sequence(q).unwrap().find_item(ClipId(sound)).unwrap().1.clone();
+        s.execute(OFFSET, request(sound, -1, true)).unwrap();
+        let after = s.project.clone();
+        let actual = read(&after, q).unwrap();
+        assert_eq!(actual.receipts.len(), receipts.len());
+        assert_eq!(&actual.receipts[..255], &receipts[1..]);
+        assert_eq!(actual.receipts.last().unwrap()["target_frames"], -1);
+        let sound = after.sequence(q).unwrap().find_item(ClipId(sound)).unwrap().1;
+        assert_eq!(sound.start, FrameRate::FPS_24.tick_of(-1));
+        assert_eq!((sound.source_in, sound.source_out()), (source.source_in, source.source_out()));
+        let bytes = filmcraft_format::try_encode_with_history(&after, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(read(&s.project, q).unwrap().receipts, receipts);
+    }
+    #[test]
+    fn imported_camera_receipts_remain_historical_through_new_offsets_undo_and_file_round_trip() {
+        let (mut s, q, v, a, mut binding) = fixture();
+        let original = s.project.clone();
+        let mut second = historical_receipt();
+        second["target_frames"] = json!(-240);
+        // Existing native callers may reuse an opaque receipt id: preserve the ordered records.
+        let receipts = json!([historical_receipt(), second]);
+        binding["receiptsPresent"] = json!(true);
+        binding["receipts"] = receipts.clone();
+        let depth = s.history.undo.len();
+        let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+        s.execute(BIND, binding).unwrap();
+        assert_eq!(s.project.sequence(q).unwrap(), original.sequence(q).unwrap());
+        assert_eq!(read(&s.project, q).unwrap().receipts, receipts.as_array().unwrap().clone());
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let bound = s.project.clone();
+        s.execute(OFFSET, request(a, 0, true)).unwrap();
+        let after = s.project.clone();
+        let program = read(&after, q).unwrap();
+        assert_eq!(&program.receipts[..2], receipts.as_array().unwrap());
+        assert_eq!(program.receipts[2]["target_frames"], 0);
+        assert_eq!(after.sequence(q).unwrap().find_item(ClipId(a)).unwrap().1.start, Tick::ZERO);
+        assert_eq!(after.sequence(q).unwrap().find_item(ClipId(v)), original.sequence(q).unwrap().find_item(ClipId(v)));
+        let bytes = filmcraft_format::try_encode_with_history(&after, None, None, false).unwrap();
+        let decoded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(decoded.project, *after);
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["poema_extension"]["version"], 14);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, bound);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, original);
+        for expected in [BIND, OFFSET, "edit.undo", "edit.undo"] {
+            assert_eq!(events.try_recv().unwrap()["command"], expected);
+        }
+        assert!(events.try_recv().is_err());
+    }
+    #[test]
+    fn malformed_or_oversized_camera_history_refuses_without_changing_project_or_undo() {
+        for fault in ["presence", "schema", "foreign", "range", "fraction", "counts", "complete", "capacity", "bytes"] {
+            let (mut s, _, _, _, mut binding) = fixture();
+            binding["receiptsPresent"] = json!(true);
+            let mut row = historical_receipt();
+            match fault {
+                "presence" => binding["receiptsPresent"] = json!(false),
+                "schema" => {
+                    row.as_object_mut().unwrap().remove("because");
+                }
+                "foreign" => row["timeline"] = json!({"tracks":[]}),
+                "range" => row["range_out"] = json!(-1),
+                "fraction" => row["verified_after"] = json!(1.5),
+                "counts" => row["corrected"] = json!(2),
+                "complete" => row["complete"] = json!(true),
+                "bytes" => row["because"] = json!("x".repeat(4096)),
+                _ => {}
+            }
+            binding["receipts"] = match fault {
+                "capacity" => json!(vec![row; 257]),
+                "bytes" => json!(vec![row; 64]),
+                _ => json!([row]),
+            };
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            assert!(s.execute(BIND, binding).is_err(), "{fault}");
+            assert_eq!(s.project, before, "{fault}");
+            assert_eq!(s.history.undo.len(), depth, "{fault}");
+        }
+    }
 }
 /// Bind already placed native components. No replacement cut or numeric clip
 /// document is accepted. Import conformance residuals are computed natively.
@@ -572,9 +724,8 @@ pub(crate) fn bind(s: &mut Session, params: &Value) -> Result<Value> {
         || program.schema != 1
         || program.components.is_empty()
         || program.components.len() > 256
-        || !program.receipts.is_empty()
     {
-        return Err(bad(BIND, "camera import needs an unbound, bounded program without unproved saved receipts"));
+        return Err(bad(BIND, "camera import needs an unbound, bounded program"));
     }
     let q = s.project.sequence(sequence).ok_or(EngineError::NoSequence)?;
     for entry in &mut program.components {

@@ -495,6 +495,21 @@ sequence record still needs its bootstrap proof. This adds no persisted field,
 extension migration, renderer, dependency, UI or upstream schema change. The
 v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
 
+### Saved camera receipt history
+
+The existing required version14 camera-program binding also retains saved
+scratch-offset receipts when their field presence, schema, counts and existing
+256-record/128KiB bounds are proved. No upstream schema or extension version is
+added. A receipt is historical evidence: its range, rate, target and census may
+describe an earlier cut. Importing one never executes its target or changes
+current synchronization, source clocks, clip identities or audibility.
+
+Opaque receipt ids and ordered repeated ids are preserved, as existing native
+offset commands allow. Absent versus empty history stays distinct. Invalid or
+unproved history refuses before publication. Current source/record conformance,
+rich-profile and residual-edit fences remain in force. This is separate from
+full historical-version import and does not qualify the UI202-held work.
+
 ## Bound camera-program editing and receipt retention
 
 Every native clone-and-check edit validates camera bindings, including ordinary
