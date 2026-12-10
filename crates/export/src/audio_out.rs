@@ -1,5 +1,6 @@
 //! The export audio path: the sequence mix at the output sample rate, folded to the output
-//! channel count, with Export ▸ Effects ▸ Loudness Normalization (a BS.1770-4 measuring pass over
+//! channel count, then the film's master when it has one ([`crate::film_master`]: the whole range
+//! mastered in memory before the first sample is handed out), with Export ▸ Effects ▸ Loudness Normalization (a BS.1770-4 measuring pass over
 //! the export range, then bounded gain refinement through a look-ahead true-peak limiter).
 //!
 //! The limiter's look-ahead delays its output; [`AudioOut`] mixes that many samples ahead (silence
@@ -21,6 +22,7 @@ use filmcraft_project::{ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
+use crate::film_master::{MasterPlan, MasteredMix};
 use crate::mix_store::MixStore;
 use crate::{ExportError, ExportSettings, Result};
 
@@ -52,6 +54,14 @@ pub(crate) struct AudioOut {
     store: Option<MixStore>,
     /// True while measuring passes re-pull the range: the store must outlive their ends.
     measuring: bool,
+    /// The film master to apply before anything else reads the mix.
+    master: Option<MasterPlan>,
+    /// The mastered range, from `start` (the mix every later read takes instead of the sequence).
+    mastered: Option<Vec<Vec<f32>>>,
+    /// The first sample of the range.
+    start: i64,
+    /// What the film master measured and did (once it ran).
+    pub film_master: Option<MasteredMix>,
     #[cfg(test)]
     store_enabled: bool,
     #[cfg(test)]
@@ -91,11 +101,61 @@ impl AudioOut {
             loudness: None,
             store: None,
             measuring: false,
+            master: None,
+            mastered: None,
+            start,
+            film_master: None,
             #[cfg(test)]
             store_enabled: true,
             #[cfg(test)]
             store_dir: None,
         })
+    }
+
+    /// Master the range with the film's master before it is measured or delivered.
+    pub fn set_master(&mut self, plan: MasterPlan) {
+        self.master = Some(plan);
+        self.mastered = None;
+        self.film_master = None;
+    }
+
+    /// Forget the mastered range (its mix was incomplete); the next [`Self::measure`] masters again.
+    pub fn reset_master(&mut self) {
+        self.mastered = None;
+        self.film_master = None;
+    }
+
+    /// Whether the range is mastered with the film's master.
+    pub fn is_mastered(&self) -> bool {
+        self.master.is_some()
+    }
+
+    /// Whether [`Self::measure`] has work to do before delivery.
+    pub fn needs_measure(&self, settings: &ExportSettings) -> bool {
+        settings.effects.loudness.enabled || (self.master.is_some() && self.film_master.is_none())
+    }
+
+    /// The film master: mix the whole range, master it to the film's settings, and keep it as the
+    /// mix every later read takes. Refuses (nothing delivered) when the master cannot meet the bar.
+    fn apply_master(&mut self, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
+        let Some(plan) = self.master else { return Ok(()) };
+        let len = usize::try_from(self.end - self.start).unwrap_or(0);
+        let mut mix: Vec<Vec<f32>> = vec![Vec::with_capacity(len); self.channels];
+        let mut pos = self.start;
+        while pos < self.end {
+            if cancel() {
+                return Err(ExportError::Cancelled);
+            }
+            let n = (self.end - pos).min(self.sr as i64) as usize;
+            for (all, part) in mix.iter_mut().zip(self.mix_live(pos, n, sources)) {
+                all.extend_from_slice(&part);
+            }
+            pos += n as i64;
+        }
+        let (out, report) = plan.master(&mix, self.sr)?;
+        self.mastered = Some(out);
+        self.film_master = Some(report);
+        Ok(())
     }
 
     /// Test switch: mix live in every pass, as before the store existed.
@@ -125,6 +185,9 @@ impl AudioOut {
     /// The loudness pass: measure the integrated loudness of the whole range and set the gain
     /// that brings it to the target. `cancel` is polled between chunks.
     pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
+        if self.master.is_some() && self.film_master.is_none() {
+            self.apply_master(sources, cancel)?;
+        }
         let ln = &settings.effects.loudness;
         if !ln.enabled {
             return Ok(());
@@ -132,14 +195,18 @@ impl AudioOut {
         let mut meter = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
         let mut pos = self.out;
         self.store = None;
-        let mut store = if pos < self.end { self.new_store() } else { None };
+        // a mastered range is already in memory: no temporary file
+        let mut store = if pos < self.end && self.mastered.is_none() { self.new_store() } else { None };
         while pos < self.end {
             if cancel() {
                 return Err(ExportError::Cancelled);
             }
             let n = (self.end - pos).min(self.sr as i64) as usize;
             // live: the store being filled is not readable yet
-            let buf = self.mix_live(pos, n, sources);
+            let buf = match self.mastered_part(pos, n) {
+                Some(buf) => buf,
+                None => self.mix_live(pos, n, sources),
+            };
             if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                 store = None;
             }
@@ -217,6 +284,9 @@ impl AudioOut {
     /// Stereo output of a 5.1 Mix is the ITU-R BS.775 downmix; 5.1 output of a stereo Mix places it
     /// on L and R; 5.1 is in L, R, C, LFE, Ls, Rs order.
     fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+        if let Some(buf) = self.mastered_part(pos, n) {
+            return buf;
+        }
         if let Some(store) = &self.store {
             // a failed read falls back to mixing live for just this call (the same samples
             // wherever the sources do not depend on request boundaries: see the module docs)
@@ -225,6 +295,27 @@ impl AudioOut {
             }
         }
         self.mix_live(pos, n, sources)
+    }
+
+    /// `n` mastered samples from `pos` (silence outside the range), when the range is mastered.
+    fn mastered_part(&self, pos: i64, n: usize) -> Option<Vec<Vec<f32>>> {
+        let m = self.mastered.as_ref()?;
+        let from = pos - self.start;
+        let lo = from.max(0);
+        Some(
+            m.iter()
+                .map(|c| {
+                    let mut out = vec![0.0; n];
+                    let hi = from.saturating_add(n as i64).min(c.len() as i64);
+                    if lo < hi
+                        && let (Some(dst), Some(src)) = (out.get_mut((lo - from) as usize..(hi - from) as usize), c.get(lo as usize..hi as usize))
+                    {
+                        dst.copy_from_slice(src);
+                    }
+                    out
+                })
+                .collect(),
+        )
     }
 
     /// [`Self::mix`] straight from the sequence.
@@ -279,8 +370,9 @@ impl AudioOut {
         }
         self.out = until;
         if self.out >= self.end && !self.measuring {
-            // delivery is done: free the temporary file now
+            // delivery is done: free the temporary file and the mastered range now
             self.store = None;
+            self.mastered = None;
         }
         Some(buf)
     }
