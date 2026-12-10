@@ -204,7 +204,7 @@ pub(crate) fn preflight(project: &Project, history: &SequenceHistory) -> Result<
         && filmcraft_format::try_encode_with_history(project, None, Some(history), false).map_err(|e| bad(CMD, e.to_string()))?.len()
             > HISTORY_FILE_LIMIT - 131072
     {
-        return Err(bad(CMD, "native history exceeds bounded project capacity; no edit published"));
+        return Err(bad(CMD, "native history exceeds bounded project capacity"));
     }
     Ok(())
 }
@@ -815,6 +815,55 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     s.sequence_history = history;
     s.fix_state();
     Ok(json!({"protocol":1,"version":version,"changed":true,"native":result}))
+}
+/// A legacy transfer supplies only an engine-created scoped preview. Reserve
+/// holes from the imported floor, never overwrite an existing native version,
+/// and run the unchanged history-selection checks in another private Session.
+pub(crate) fn imported_selection(s: &Session, snapshot: Arc<Project>, params: &Value, restore: bool) -> Result<Session> {
+    const IMPORT: &str = "agent.previewImportedVersion";
+    let r: SelectVersion = serde_json::from_value(params.clone()).map_err(|e| bad(IMPORT, e.to_string()))?;
+    let id = ItemId(r.sequence);
+    let current = required(&s.project, id)?;
+    let wanted = required(&snapshot, id)?;
+    let key = SequenceHistory::key(&current.project, &current.alias).map_err(|e| bad(IMPORT, e))?;
+    if wanted.project != current.project || wanted.alias != current.alias || wanted.version != r.version {
+        return Err(bad(IMPORT, "imported version must retain its exact sequence identity and requested version"));
+    }
+    if s.sequence_history.floors.get(&key).is_none_or(|floor| r.version > *floor) {
+        return Err(bad(IMPORT, "imported version must belong to the reserved legacy version floor"));
+    }
+    if s.sequence_history.versions.get(&key).is_some_and(|versions| versions.contains_key(&r.version)) {
+        return Err(bad(IMPORT, "native versions are immutable; use the existing archived version"));
+    }
+    // A missing or dirty standing archive remains refused, exactly as for an
+    // ordinary native history request. Import never manufactures a checkpoint.
+    let standing = archived(s, &VersionRead { sequence: id.0, version: current.version })?;
+    let live = s.project.item(id).ok_or_else(|| bad(IMPORT, "current sequence missing"))?;
+    let prior = standing.snapshot.item(standing.native_sequence).ok_or_else(|| bad(IMPORT, "standing native sequence missing"))?;
+    if !same_cut(live, prior)? {
+        return Err(bad(IMPORT, "current native cut has unarchived edits; checkpoint proof required before historical selection"));
+    }
+    let mut outside = (*snapshot).clone();
+    outside.items.insert(id, live.clone());
+    outside.next_id = s.project.next_id;
+    if outside != *s.project || snapshot.next_id < s.project.next_id {
+        return Err(bad(IMPORT, "imported version changed state outside its scoped sequence"));
+    }
+    let mut history = (*s.sequence_history).clone();
+    retain(&mut history, snapshot, &wanted)?;
+    preflight(&s.project, &history)?;
+    let mut staged = Session::new(s.services.clone());
+    staged.agent_bridge.staging = true;
+    staged.project = s.project.clone();
+    staged.sequence_history = Arc::new(history);
+    staged.state = s.state.clone();
+    staged.media = s.media.clone();
+    staged.prefs = s.prefs.clone();
+    let read = crate::native_document::read(&mut staged, &Value::Null)?;
+    let mut selection = params.clone();
+    selection["token"] = read["token"].clone();
+    select_version(&mut staged, &selection, restore)?;
+    Ok(staged)
 }
 /// Select an immutable archived graph only inside an unpublished draft Session.
 /// Sequence-only annotations without an existing historical selection proof stay
