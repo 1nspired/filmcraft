@@ -421,3 +421,51 @@ fn derived_caption_moves_defer_owned_sentences_but_carry_guests_during_private_g
         }
     }
 }
+
+#[test]
+fn explicit_caption_selection_moves_only_selected_cues_and_preserves_cross_cut_unselected_cues() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        let mut f = fixture(FrameRate::new(num, den), nominal, Family::TrimOut);
+        let selected: Vec<_> = f.track().captions.iter().map(|c| c.id.0).collect();
+        f.session
+            .execute("captions.add", json!({"track":f.guest.0,"time":f.at(5.25).0,"durationSeconds":1.0,"text":"Unselected words across the first cut"}))
+            .unwrap();
+        let before = f.session.project.clone();
+        let guest = f.track().clone();
+        let depth = f.session.history.undo.len();
+        let q = before.sequence(f.sequence).unwrap();
+        let moves: Vec<_> = f
+            .clips
+            .iter()
+            .skip(1)
+            .map(|id| json!({"clip":id.0,"track":q.video_tracks[0].id.0,"time":q.find_item(*id).unwrap().1.start.0+f.at(1.0).0}))
+            .collect();
+        f.session.execute("timeline.move", json!({"moves":moves,"captions":selected,"linked":false})).unwrap();
+        let mut expected = guest;
+        for cue in &mut expected.captions {
+            if selected.contains(&cue.id.0) {
+                cue.start += f.at(1.0);
+            }
+        }
+        expected.sort();
+        assert_eq!(*f.track(), expected);
+        for (i, id) in f.clips.iter().enumerate() {
+            let was = q.find_item(*id).unwrap().1;
+            let now = f.session.project.sequence(f.sequence).unwrap().find_item(*id).unwrap().1;
+            assert_eq!(now.start, was.start + if i == 0 { Tick::ZERO } else { f.at(1.0) });
+            assert_eq!(now.duration, was.duration);
+        }
+        assert_eq!(f.session.history.undo.len(), depth + 1);
+        let after = serde_json::to_vec(&*f.session.project).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected-caption-move.fcproj");
+        f.session.execute("file.saveCopy", json!({"path":path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", json!({"path":path})).unwrap();
+        assert_eq!(serde_json::to_vec(&*reopened.project).unwrap(), after);
+        f.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+        f.session.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), after);
+    }
+}

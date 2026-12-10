@@ -677,25 +677,18 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
     } else {
         s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
-            // Poema regenerates only these evidenced cues after its complete
-            // private geometry prefix. Literal guest tracks still go through
-            // the ordinary native carriage law on every prefix.
-            let deferred: Vec<_> = q.caption_tracks.iter_mut().filter(|t| derived.contains(&t.id)).map(|t| (t.id, std::mem::take(&mut t.captions))).collect();
-            // Explicitly selected captions follow the editor's selection delta;
-            // leave the automatic picture carriage to handle the other cues.
-            let mut explicit = Vec::new();
-            for track in &mut q.caption_tracks {
-                let selected: Vec<_> = track.captions.iter().filter(|c| caption_ids.contains(&c.id)).cloned().collect();
-                track.captions.retain(|c| !caption_ids.contains(&c.id));
-                explicit.push((track.id, selected));
-            }
+            // Explicit caption selection is authoritative: unselected cues stay
+            // put, even across a cut. Without a caption selection, the shared
+            // picture carriage law moves sync-locked literal cues.
+            // Poema regenerates only its evidenced cues after the complete
+            // private geometry prefix; guest tracks still follow that law.
+            let deferred: Vec<_> = q
+                .caption_tracks
+                .iter_mut()
+                .filter(|t| derived.contains(&t.id) || !caption_ids.is_empty())
+                .map(|t| (t.id, std::mem::take(&mut t.captions)))
+                .collect();
             edit::move_items(q, &destinations, ins, ctx)?;
-            for (id, selected) in explicit {
-                if let Some(track) = q.caption_track_mut(id) {
-                    track.captions.extend(selected);
-                    track.sort();
-                }
-            }
             for (id, cues) in deferred {
                 q.caption_track_mut(id).ok_or(edit::EditError::NoTrack(id))?.captions = cues;
             }
