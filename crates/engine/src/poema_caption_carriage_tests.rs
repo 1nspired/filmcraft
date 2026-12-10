@@ -108,7 +108,7 @@ fn native_request(f: &Fixture, family: Family) -> (&'static str, Value) {
             "poema.insertComponents",
             json!({"item":f.source.0,"video":true,"audio":false,"videoTrack":track.0,"position":1,"sourceIn":"0","sourceOut":f.at(1.0).0.to_string(),"durationFrames":f.nominal}),
         ),
-        Family::Blade => ("sequence.addEdit", json!({"time":f.at(3.0).0})),
+        Family::Blade => ("timeline.razor", json!({"clip":f.clips[0].0,"time":f.at(3.0).0})),
         Family::Disable | Family::Enable => ("poema.configureClip", json!({"clip":f.clips[0].0,"enabled":matches!(family,Family::Enable)})),
     }
 }
@@ -200,11 +200,15 @@ fn check(family: Family, num: u32, den: u32, nominal: i64, agent: bool) {
     f.session.execute("file.saveCopy", json!({"path":path})).unwrap();
     let mut reopened = Session::default();
     reopened.execute("file.open", json!({"path":path})).unwrap();
-    assert_eq!(*reopened.project, *after);
+    // Automatic framing uses NaN sentinels, so Project's floating-point
+    // PartialEq is not reflexive. Compare every persisted field exactly, and
+    // compare the literal guest track directly as well.
+    assert_eq!(serde_json::to_vec(&*reopened.project).unwrap(), serde_json::to_vec(&*after).unwrap());
+    assert_eq!(reopened.project.sequence(f.sequence).unwrap().caption_track(f.guest).unwrap(), f.track());
     f.session.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(*f.session.project, *before);
+    assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
     f.session.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(*f.session.project, *after);
+    assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), serde_json::to_vec(&*after).unwrap());
     println!(
         "FILMCRAFT CAPTION CARRIAGE native={} family={family:?} rate={num}/{den} agent={agent} ordinaryTwin=true cueFieldsExact=true undoReopen=true",
         option_env!("FILMCRAFT_SLICE_REV").unwrap_or("unstamped")

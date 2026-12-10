@@ -54,14 +54,6 @@ fn same_alias(a: &Alias, b: &Alias) -> bool {
         && a.basis_end == b.basis_end
         && a.basis_text == b.basis_text
 }
-fn same_cue_anchor(a: &Alias, b: &Alias) -> bool {
-    let fields = |v: &Alias| v.fields.iter().filter(|k| k.as_str() != "fixes").cloned().collect::<BTreeSet<_>>();
-    fields(a) == fields(b)
-        && a.props.iter().filter(|(k, _)| k.as_str() != "fixes").eq(b.props.iter().filter(|(k, _)| k.as_str() != "fixes"))
-        && a.basis_start == b.basis_start
-        && a.basis_end == b.basis_end
-        && a.basis_text == b.basis_text
-}
 fn tick(v: &str) -> Result<Tick> {
     let n = v.parse::<i64>().map_err(|_| bad(CMD, "need canonical caption tick strings"))?;
     if n.to_string() != v || !(0..=Tick::MAX.0).contains(&n) {
@@ -198,11 +190,7 @@ fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
                         && c.speaker.is_none()
                         && c.cue_id.is_none()
                         && c.settings.is_empty()
-                        && prior
-                            .as_ref()
-                            .and_then(|s| s.tracks.get(&row.track.to_string()))
-                            .and_then(|m| m.get(&c.id.0.to_string()))
-                            .is_some_and(|old| same_cue_anchor(old, &alias))
+                        && prior.as_ref().and_then(|s| s.tracks.get(&row.track.to_string())).and_then(|m| m.get(&c.id.0.to_string())).is_some()
                 });
                 let alias = same
                     .and_then(|c| prior.as_ref()?.tracks.get(&row.track.to_string())?.get(&c.id.0.to_string()))
@@ -484,13 +472,18 @@ mod tests {
     #[test]
     fn transcript_fix_evidence_keeps_an_unchanged_cue_id_in_one_undo_and_reopen() {
         let (mut s, track) = fixture();
-        let request = json!({"tracks":[{"track":track,"cues":[cue(0,2,"Person's corrected words")]}]});
+        let request = json!({"tracks":[{"track":track,"cues":[cue(0,2,"Heard words")]}]});
         s.execute(CMD, request.clone()).unwrap();
+        let id = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions[0].id;
+        s.execute("captions.setText", json!({"caption":id.0,"text":"Person's corrected words"})).unwrap();
         let before = s.project.clone();
         let original = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions[0].clone();
         let depth = s.history.undo.len();
         let mut corrected = request;
         let c = &mut corrected["tracks"][0]["cues"][0];
+        c["text"] = json!("Person's corrected words");
+        c["props"]["conf"] = json!(1.0);
+        c["props"]["low_conf"] = json!(false);
         c["fields"].as_array_mut().unwrap().push(json!("fixes"));
         c["props"]["fixes"] = json!(["fix_person_1", "fix_person_2"]);
         s.execute("poema.replaceCaptions", corrected.clone()).unwrap();
