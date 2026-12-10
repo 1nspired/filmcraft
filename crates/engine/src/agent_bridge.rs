@@ -274,18 +274,27 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     commit_prepared(s, p, &label, staged.project, staged.state, results)
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
-    stage_inner(s, p, None)
+    stage_inner(s, p, None, 256)
 }
 pub(crate) fn stage_sequence(s: &Session, p: &Value, sequence: filmcraft_project::ItemId) -> Result<(Session, Vec<Value>, String)> {
     if s.project.sequence(sequence).is_none() {
         return Err(bad("agent.previewSequence", "scope must be an existing sequence in this project"));
     }
-    stage_inner(s, p, Some(sequence))
+    stage_inner(s, p, Some(sequence), 256)
 }
-fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>) -> Result<(Session, Vec<Value>, String)> {
+/// One scope of a prepared publication (`agent.previewProject`): the same audited
+/// operations as `agent.apply`, bounded by the publication's own operation bound
+/// instead of the 256 of a single batch.
+pub(crate) fn stage_publication_scope(s: &Session, p: &Value, sequence: filmcraft_project::ItemId, max: usize) -> Result<(Session, Vec<Value>, String)> {
+    if s.project.sequence(sequence).is_none() {
+        return Err(bad("agent.previewProject", "scope must be an existing sequence in this project"));
+    }
+    stage_inner(s, p, Some(sequence), max)
+}
+fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>, max: usize) -> Result<(Session, Vec<Value>, String)> {
     let ops: Vec<Operation> = serde_json::from_value(p["operations"].clone()).map_err(|e| bad("agent.apply", e.to_string()))?;
-    if ops.is_empty() || ops.len() > 256 || ops.iter().any(|o| !allowed(&o.command)) {
-        return Err(bad("agent.apply", "batch needs 1..256 audited, in-memory edit operations"));
+    if ops.is_empty() || ops.len() > max || ops.iter().any(|o| !allowed(&o.command)) {
+        return Err(bad("agent.apply", format!("batch needs 1..{max} audited, in-memory edit operations")));
     }
     if ops.iter().any(|o| o.command == "timeline.move" && !audited_move(&o.params)) {
         return Err(bad("agent.apply", "guarded timeline.move needs 1..4096 unique explicit clip/track/time moves, linked:false, insert:false, copy:false"));
