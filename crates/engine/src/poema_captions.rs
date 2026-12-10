@@ -90,7 +90,7 @@ fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
             if old.schema != 1
                 || old.origin.as_deref().is_some_and(|s| s != "poema-caption-v1")
                 || old.tracks.keys().cloned().collect::<BTreeSet<_>>() != wanted
-                || p.sequence(seq).is_none_or(|q| q.caption_tracks.iter().map(|t| t.id.0.to_string()).collect::<BTreeSet<_>>() != wanted)
+                || p.sequence(seq).is_none_or(|q| !wanted.is_subset(&q.caption_tracks.iter().map(|t| t.id.0.to_string()).collect::<BTreeSet<_>>()))
             {
                 return Err(bad(CMD, "replacement needs the complete known caption namespace"));
             }
@@ -106,7 +106,7 @@ fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
             if !tracks.insert(tid)
                 || (!replace && !track.captions.is_empty())
                 || track.format != CaptionFormat::Subtitle
-                || track.style != CaptionStyle::default()
+                || (!replace && track.style != CaptionStyle::default())
                 || track.language != "en"
                 || !track.enabled
                 || track.locked
@@ -332,5 +332,104 @@ mod tests {
         assert_eq!(state["origin"], "poema-caption-v1");
         s.execute("poema.replaceCaptions", json!({"tracks":[{"track":track,"cues":[cue(0,2,"again")]}]})).unwrap();
         assert_eq!(s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().captions[0].plain_lines(), vec!["again"]);
+    }
+
+    // Synthetic caption tracks authored by @1nspired; no imported client text/media.
+    #[test]
+    fn replacement_preserves_human_styles_and_extra_track_through_undo_and_file_reopen() {
+        let (mut s, track) = fixture();
+        s.execute(CMD, json!({"tracks":[{"track":track,"cues":[cue(0,2,"first"),cue(4,6,"second")]}]})).unwrap();
+        s.execute("captions.setStyle", json!({"track":track,"size":55,"color":"#ffcc00","anchor":"top","align":"left"})).unwrap();
+        let extra = s.execute("captions.newTrack", json!({"name":"Human translation","language":"fr","format":"CEA-608"})).unwrap()["track"].as_u64().unwrap();
+        s.execute("captions.add", json!({"track":extra,"text":"Human-only cue","durationSeconds":1.0})).unwrap();
+        s.execute("captions.setStyle", json!({"track":extra,"size":44,"background":true,"align":"right"})).unwrap();
+        s.execute("captions.setTrack", json!({"track":extra,"enabled":false,"locked":true,"syncLock":false})).unwrap();
+        let before = s.project.clone();
+        let managed = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap().clone();
+        let foreign = serde_json::to_vec(s.active_sequence().unwrap().caption_track(TrackId(extra)).unwrap()).unwrap();
+        let order: Vec<_> = s.active_sequence().unwrap().caption_tracks.iter().map(|t| t.id).collect();
+        let depth = s.history.undo.len();
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        let replacement = json!({"tracks":[{"track":track,"cues":[cue(0,2,"first"),cue(4,8,"regenerated")]}]});
+        s.execute("poema.replaceCaptions", replacement.clone()).unwrap();
+        let q = s.active_sequence().unwrap();
+        let changed = q.caption_track(TrackId(track)).unwrap();
+        assert_eq!(changed.style, managed.style);
+        assert_eq!(changed.captions[0].id, managed.captions[0].id);
+        assert_ne!(changed.captions[1].id, managed.captions[1].id);
+        assert_eq!(changed.captions[1].plain_lines(), vec!["regenerated"]);
+        assert_eq!(changed.captions[1].end(), Tick(8));
+        assert_eq!(serde_json::to_vec(q.caption_track(TrackId(extra)).unwrap()).unwrap(), foreign);
+        assert_eq!(q.caption_tracks.iter().map(|t| t.id).collect::<Vec<_>>(), order);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        assert_eq!(events.try_recv().unwrap()["command"], "poema.replaceCaptions");
+        assert!(events.try_recv().is_err());
+        let after = s.project.clone();
+        let state: Value = serde_json::from_str(&s.project.item(s.state.active_sequence.unwrap()).unwrap().metadata[KEY]).unwrap();
+        assert_eq!(state["tracks"].as_object().unwrap().keys().collect::<Vec<_>>(), vec![&track.to_string()]);
+        s.execute("poema.replaceCaptions", replacement).unwrap();
+        assert_eq!(*s.project, *after);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("caption-copy.fcproj");
+        s.execute("file.saveCopy", json!({"path":path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", json!({"path":path})).unwrap();
+        assert_eq!(*reopened.project, *after);
+        assert_eq!(serde_json::to_vec(reopened.active_sequence().unwrap().caption_track(TrackId(extra)).unwrap()).unwrap(), foreign);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(*s.project, *after);
+    }
+
+    #[test]
+    fn replacement_requires_all_and_only_evidenced_tracks_even_with_extra_tracks() {
+        let (mut s, first) = fixture();
+        let second = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+        s.execute(CMD, json!({"tracks":[{"track":first,"cues":[cue(0,2,"first")]},{"track":second,"cues":[cue(0,2,"second")]}]})).unwrap();
+        let extra = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+        let before = s.project.clone();
+        let revision = s.revision;
+        let depth = s.history.undo.len();
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        for tracks in [
+            json!([{"track":first,"cues":[]}]),
+            json!([{"track":first,"cues":[]},{"track":second,"cues":[]},{"track":extra,"cues":[]}]),
+            json!([{"track":first,"cues":[]},{"track":second,"cues":[]},{"track":first,"cues":[]}]),
+            json!([{"track":first,"cues":[cue(0,2,"valid prefix")]},{"track":second,"cues":[cue(2,2,"bad suffix")]}]),
+        ] {
+            assert!(s.execute("poema.replaceCaptions", json!({"tracks":tracks})).is_err());
+            assert!(Arc::ptr_eq(&before, &s.project));
+            assert_eq!(s.revision, revision);
+            assert_eq!(s.history.undo.len(), depth);
+            assert!(events.try_recv().is_err());
+        }
+        s.execute("captions.deleteTrack", json!({"track":second})).unwrap();
+        let deleted = s.project.clone();
+        assert!(s.execute("poema.replaceCaptions", json!({"tracks":[{"track":first,"cues":[]},{"track":second,"cues":[]}]})).is_err());
+        assert!(Arc::ptr_eq(&deleted, &s.project));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+        s.execute("poema.replaceCaptions", json!({"tracks":[{"track":first,"cues":[]},{"track":second,"cues":[]}]})).unwrap();
+        assert!(s.active_sequence().unwrap().caption_track(TrackId(first)).unwrap().captions.is_empty());
+        assert!(s.active_sequence().unwrap().caption_track(TrackId(second)).unwrap().captions.is_empty());
+        assert_eq!(s.active_sequence().unwrap().caption_tracks.len(), 3);
+    }
+
+    #[test]
+    fn fresh_caption_import_still_requires_default_style_on_its_target_only() {
+        let (mut s, track) = fixture();
+        s.execute("captions.setStyle", json!({"track":track,"size":55})).unwrap();
+        let before = s.project.clone();
+        let request = json!({"tracks":[{"track":track,"cues":[cue(0,2,"generated")]}]});
+        assert!(s.execute(CMD, request.clone()).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
+        s.execute("captions.setStyle", json!({"track":track,"reset":true})).unwrap();
+        let extra = s.execute("captions.newTrack", json!({"language":"fr"})).unwrap()["track"].as_u64().unwrap();
+        s.execute("captions.setStyle", json!({"track":extra,"size":55})).unwrap();
+        let foreign = s.active_sequence().unwrap().caption_track(TrackId(extra)).unwrap().clone();
+        s.execute(CMD, request).unwrap();
+        assert_eq!(*s.active_sequence().unwrap().caption_track(TrackId(extra)).unwrap(), foreign);
     }
 }

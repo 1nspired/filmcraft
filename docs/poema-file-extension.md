@@ -528,3 +528,19 @@ receipts instead of permanently disabling later offsets or materialization.
 Undo and immutable essential-history snapshots retain their own prior receipt
 values; the current suffix is not a complete historical ledger. Fresh import
 still enforces its existing receipt bounds. No extension version changes.
+
+## Caption replacement ownership
+
+`poema.replaceCaptions` replaces the complete track set named by
+`poema.captionItems.v1`, which must still exist in the sequence. Other caption
+tracks are outside that command's ownership: their cues, style, language,
+settings and position in the track list remain unchanged. Naming an extra
+track, omitting an evidenced track, or targeting a missing track refuses the
+whole edit.
+
+Replacement preserves the existing style of each owned track and changes only
+its cues and editorial evidence. Fresh `poema.importCaptions` still requires
+empty default-style tracks for its own targets. Cue replacement remains one
+Undo step; a no-op does not add one. This changes neither the project format
+nor the extension version, and does not authorize Poema to export or regenerate
+a person's extra caption track.
