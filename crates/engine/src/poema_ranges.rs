@@ -126,12 +126,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         if b <= a || a.0 % frame.0 != 0 || b.0 % frame.0 != 0 || b > q.duration() {
             return Err(bad(CMD, "need whole-frame range within programme"));
         }
-        let caption_owned = crate::poema_captions::owned_tracks(p, seq)?;
-        if q.caption_tracks.iter().any(|t| caption_owned.contains(&t.id) && !t.captions.is_empty())
-            || !q.program_transitions.is_empty()
-            || !q.audio_crossfades.is_empty()
-        {
-            return Err(bad(CMD, "range captions/transitions need combined proof"));
+        if !q.program_transitions.is_empty() || !q.audio_crossfades.is_empty() {
+            return Err(bad(CMD, "Cutting out a range with picture or audio transitions isn't supported."));
         }
         let old_links = own_links(p, seq)?;
         let range = TimeRange { start: a, duration: b - a };

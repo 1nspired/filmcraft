@@ -252,3 +252,109 @@ cases!(Lift, lift_h24, lift_a24, lift_h23976, lift_a23976, lift_h5994, lift_a599
 cases!(Blade, blade_h24, blade_a24, blade_h23976, blade_a23976, blade_h5994, blade_a5994);
 cases!(Disable, disable_h24, disable_a24, disable_h23976, disable_a23976, disable_h5994, disable_a5994);
 cases!(Enable, enable_h24, enable_a24, enable_h23976, enable_a23976, enable_h5994, enable_a5994);
+
+#[test]
+fn foreign_caption_clock_fences_and_sync_lock_off_are_atomic_at_three_rates() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        let rate = FrameRate::new(num, den);
+        for family in [Family::TrimIn, Family::TrimOut, Family::Range, Family::Remove, Family::Move, Family::Insert] {
+            for agent in [false, true] {
+                let mut f = fixture(rate, nominal, family);
+                f.session.execute("captions.setTrack", json!({"track":f.guest.0,"locked":true})).unwrap();
+                let before = f.session.project.clone();
+                let depth = f.session.history.undo.len();
+                let revision = f.session.revision;
+                let (command, params) = native_request(&f, family);
+                let error = if agent {
+                    let basis = f.session.execute("agent.snapshot", json!({})).unwrap();
+                    f.session.execute("agent.apply", json!({"token":basis["token"],"operations":[{"command":command,"params":params}]})).unwrap_err()
+                } else {
+                    f.session.execute(command, params).unwrap_err()
+                };
+                assert!(error.to_string().contains("Guest translation") && error.to_string().contains("locked"), "{family:?}: {error}");
+                assert!(Arc::ptr_eq(&before, &f.session.project));
+                assert_eq!(f.session.history.undo.len(), depth);
+                assert_eq!(f.session.revision, revision);
+
+                f.session.execute("captions.setTrack", json!({"track":f.guest.0,"locked":false,"syncLock":false})).unwrap();
+                let guest = f.track().clone();
+                let (command, params) = native_request(&f, family);
+                if agent {
+                    let basis = f.session.execute("agent.snapshot", json!({})).unwrap();
+                    f.session.execute("agent.apply", json!({"token":basis["token"],"operations":[{"command":command,"params":params}]})).unwrap();
+                } else {
+                    f.session.execute(command, params).unwrap();
+                }
+                assert_eq!(*f.track(), guest, "sync-lock OFF keeps the person's independent clock: {family:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guest_cue_across_a_moved_cut_refuses_by_name_without_an_undo_step() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        let mut f = fixture(FrameRate::new(num, den), nominal, Family::Move);
+        let start = f.at(2.75);
+        let duration = f.at(0.5);
+        let cue = &mut Arc::make_mut(&mut f.session.project).sequence_mut(f.sequence).unwrap().caption_track_mut(f.guest).unwrap().captions[0];
+        cue.start = start;
+        cue.duration = duration;
+        let before = f.session.project.clone();
+        let depth = f.session.history.undo.len();
+        let (command, params) = native_request(&f, Family::Move);
+        let error = f.session.execute(command, params).unwrap_err();
+        assert!(error.to_string().contains("Guest translation") && error.to_string().contains("across a moved cut"));
+        assert!(Arc::ptr_eq(&before, &f.session.project));
+        assert_eq!(f.session.history.undo.len(), depth);
+    }
+}
+
+#[test]
+fn range_and_generated_cue_replacement_keep_guest_captions_in_one_undo_and_reopen() {
+    for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+        for agent in [false, true] {
+            let mut f = fixture(FrameRate::new(num, den), nominal, Family::Range);
+            let owned = f.session.project.sequence(f.sequence).unwrap().caption_tracks.iter().find(|t| t.id != f.guest).unwrap().id;
+            let cue = |start: Tick, end: Tick| json!({"start":start.0.to_string(),"end":end.0.to_string(),"text":"Generated source words","fields":["start","end","text","asset"],"props":{"asset":"own_source"}});
+            f.session.execute("poema.replaceCaptions", json!({"tracks":[{"track":owned.0,"cues":[cue(f.at(15.0),f.at(15.25))]}]})).unwrap();
+            let before = f.session.project.clone();
+            let guest = f.track().clone();
+            let depth = f.session.history.undo.len();
+            let (command, params) = native_request(&f, Family::Range);
+            let replacement = json!({"tracks":[{"track":owned.0,"cues":[cue(f.at(14.0),f.at(14.25))]}]});
+            if agent {
+                let basis = f.session.execute("agent.snapshot", json!({})).unwrap();
+                f.session.execute("agent.apply", json!({"token":basis["token"],"operations":[{"command":command,"params":params},{"command":"poema.replaceCaptions","params":replacement}]})).unwrap();
+            } else {
+                f.session
+                    .edit_group("Range with derived cues", |s| {
+                        s.execute(command, params)?;
+                        s.execute("poema.replaceCaptions", replacement)?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            let mut expected = guest;
+            for cue in &mut expected.captions {
+                cue.start -= f.at(1.0);
+            }
+            assert_eq!(*f.track(), expected);
+            let owned_cue = &f.session.project.sequence(f.sequence).unwrap().caption_track(owned).unwrap().captions[0];
+            assert_eq!((owned_cue.start, owned_cue.end()), (f.at(14.0), f.at(14.25)));
+            assert_eq!(owned_cue.text, "Generated source words");
+            assert_eq!(f.session.history.undo.len(), depth + 1);
+            let after = serde_json::to_vec(&*f.session.project).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("combined.fcproj");
+            f.session.execute("file.saveCopy", json!({"path":path})).unwrap();
+            let mut reopened = Session::default();
+            reopened.execute("file.open", json!({"path":path})).unwrap();
+            assert_eq!(serde_json::to_vec(&*reopened.project).unwrap(), after);
+            f.session.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+            f.session.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(serde_json::to_vec(&*f.session.project).unwrap(), after);
+        }
+    }
+}
