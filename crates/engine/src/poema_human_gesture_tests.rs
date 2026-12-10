@@ -270,12 +270,21 @@ fn no_op_locked_and_refused_gestures_do_not_claim_human_edits() {
         f.session.execute(command, params).unwrap();
         assert_eq!(bytes(&f.session.project), before);
         let (command, params) = f.request(family, true);
-        Arc::make_mut(&mut f.session.project).sequence_mut(f.sequence).unwrap().video_tracks[0].locked = true;
+        for track in Arc::make_mut(&mut f.session.project).sequence_mut(f.sequence).unwrap().all_tracks_mut() {
+            track.locked = true;
+        }
         let before = bytes(&f.session.project);
         let depth = f.session.history.undo.len();
-        assert!(f.session.execute(command, params).is_err());
+        // Razor's existing locked-track law is a successful zero-cut edit;
+        // the other gestures refuse when every linked partner is locked.
+        if matches!(family, Family::Razor) {
+            assert_eq!(f.session.execute(command, params).unwrap(), json!({"cuts":0}));
+            assert_eq!(f.session.history.undo.len(), depth + 1);
+        } else {
+            assert!(f.session.execute(command, params).is_err(), "{family:?}");
+            assert_eq!(f.session.history.undo.len(), depth);
+        }
         assert_eq!(bytes(&f.session.project), before);
-        assert_eq!(f.session.history.undo.len(), depth);
     }
 }
 
@@ -349,7 +358,7 @@ fn canonical_linked_gestures_protect_their_actual_partners_and_keep_existing_spl
         let depth = f.session.history.undo.len();
         let (command, params) = f.request(Family::Razor, true);
         let error = f.session.execute(command, params).unwrap_err();
-        assert!(error.to_string().contains("canonical link"), "{error}");
+        assert_eq!(error.to_string(), "native link has no canonical intent; use the proved component link command");
         assert_eq!(bytes(&f.session.project), before);
         assert_eq!(f.session.history.undo.len(), depth);
     }
