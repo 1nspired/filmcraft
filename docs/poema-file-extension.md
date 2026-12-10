@@ -544,3 +544,17 @@ empty default-style tracks for its own targets. Cue replacement remains one
 Undo step; a no-op does not add one. This changes neither the project format
 nor the extension version, and does not authorize Poema to export or regenerate
 a person's extra caption track.
+
+Optional cue evidence `fixes` is an ordered list of transcript-fix ids, bounded
+to 2,048 unique, nonempty ids of at most 160 bytes each and covered by the
+existing 256 KiB evidence limit. Attaching that evidence to an otherwise
+unchanged cue preserves its physical caption id. It grants no authority to
+withdraw a transcript correction; the host's person-action policy owns that.
+
+Sync-locked extra caption tracks follow the native caption insert/extract clock
+law through Poema picture ripples. Picture reorders carry cues contained in
+the moved shots while retaining their text, duration and ids. A cue crossing a
+moved cut needs to be split first; a locked caption track cannot be moved by
+that edit. Ordinary FilmCraft ripple trims and picture moves use the same
+caption clock law. Disabled sync lock retains the editor's independent clock.
+These commands do not make extra tracks part of Poema's caption evidence.

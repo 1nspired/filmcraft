@@ -661,7 +661,21 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
+            // Explicitly selected captions follow the editor's selection delta;
+            // leave the automatic picture carriage to handle the other cues.
+            let mut explicit = Vec::new();
+            for track in &mut q.caption_tracks {
+                let selected: Vec<_> = track.captions.iter().filter(|c| caption_ids.contains(&c.id)).cloned().collect();
+                track.captions.retain(|c| !caption_ids.contains(&c.id));
+                explicit.push((track.id, selected));
+            }
             edit::move_items(q, &destinations, ins, ctx)?;
+            for (id, selected) in explicit {
+                if let Some(track) = q.caption_track_mut(id) {
+                    track.captions.extend(selected);
+                    track.sort();
+                }
+            }
             // all or nothing: captions that cannot go as far as the clips would drift off their dialogue.
             // The ids are checked (they exist, are not locked) even when the clips do not change time.
             if !caption_ids.is_empty() {

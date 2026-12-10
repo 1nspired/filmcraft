@@ -576,7 +576,9 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
             return Err(EditError::Other(format!("clip {} is listed more than once in this move", clip.0)));
         }
     }
+    let captions = captions::ClipCarry::plan(seq, moves)?;
     let mut work = seq.clone();
+    captions.detach(&mut work);
     let mut placed = Vec::new();
     for (c, dest, start) in moves {
         let (src, it) = work.find_item(*c).ok_or(EditError::NoItem(*c))?;
@@ -605,6 +607,7 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
             t.sort();
         }
     }
+    captions.land(&mut work)?;
     *seq = work;
     Ok(())
 }
@@ -844,6 +847,11 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
             }
         }
         transitions_follow_cuts(seq, &mut work);
+        let at = match edge {
+            Edge::In => old_start,
+            Edge::Out => old_end + d.min(Tick::ZERO),
+        };
+        captions::ripple(&mut work, at, if edge == Edge::In { -d } else { d }, ctx);
     } else {
         let frame = work.settings.frame_rate.frame_duration();
         if let Ok(track) = track_mut(&mut work, tid) {
@@ -961,6 +969,8 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
         }
     }
     transitions_follow_cuts(seq, &mut work);
+    let caption_at = if edge == Edge::In { main_from - Tick(1) } else { main_from + shift.min(Tick::ZERO) };
+    captions::ripple(&mut work, caption_at, shift, ctx);
     work.check().map_err(EditError::Other)?;
     *seq = work;
     Ok(d)

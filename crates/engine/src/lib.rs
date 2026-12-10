@@ -58,6 +58,8 @@ mod poema_beat_overlays;
 #[cfg(test)]
 mod poema_beat_overlays_tests;
 mod poema_camera_program;
+#[cfg(test)]
+mod poema_caption_carriage_tests;
 mod poema_captions;
 mod poema_channel_sum;
 mod poema_chapters;
@@ -84,6 +86,7 @@ mod poema_program_transitions_tests;
 mod poema_ranges;
 #[cfg(test)]
 mod poema_ranges_tests;
+mod poema_remove;
 mod poema_render;
 mod poema_replace;
 mod poema_retime;

@@ -439,6 +439,16 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
                 provenance: json!({"source":"add_clip","relationship":"linked_av"}),
             });
         }
+        if i.video {
+            let mut next = p.next_id;
+            let no_duration = |_: ItemId| None;
+            let zero_start = |_: ItemId| Tick::ZERO;
+            let mut ctx = filmcraft_edit::EditCtx {
+                next_id: &mut next, media_duration: &no_duration, media_start: &zero_start, min_duration: rate.frame_duration(),
+            };
+            crate::poema_captions::ripple_foreign(p, seq, &mut q, start, duration, &mut ctx)?;
+            p.next_id = next;
+        }
         // Legacy's named-clock splice follows AV overwrite, not before it. Keep the
         // exact order; a resulting overlap refuses the whole checked transaction.
         if i.video

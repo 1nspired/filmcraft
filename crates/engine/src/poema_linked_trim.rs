@@ -192,6 +192,12 @@ fn check_parked_overlap(q: &Sequence, links: &ComponentLinks, ctx: &LinkedTrim<'
     Ok(())
 }
 pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    apply_inner(s, p, true)
+}
+pub(crate) fn programme(s: &mut Session, p: &Value) -> Result<Value> {
+    apply_inner(s, p, false)
+}
+fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value> {
     let r: Intent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     let sin = read_tick(&r.source_in)?;
     let sout = read_tick(&r.source_out)?;
@@ -204,7 +210,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     crate::poema_components::neutral(original)?;
     let mut q = original.clone();
     let mut links = crate::poema_components::own_links(&s.project, sequence)?;
-    if links.groups.is_empty() {
+    if require_links && links.groups.is_empty() {
         return Err(bad(CMD, "canonical linked context required"));
     }
     let target = ClipId(r.clip);
@@ -256,6 +262,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let mut start = old.start;
     let mut consumed = 0i128;
     let mut following = Vec::new();
+    let mut ripple_shift = Tick::ZERO;
     if is_spine {
         let t = q.track(spine).ok_or_else(|| bad(CMD, "spine missing"))?;
         let index = t.items.iter().position(|c| c.id == target).ok_or_else(|| bad(CMD, "spine target missing"))?;
@@ -273,6 +280,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         let held_tail = if r.hold_positions && tail > EPS && index + 1 < t.items.len() { tail } else { 0 };
         start = record(i128::from(old.start.0) - consumed_head + held_head, unit)?;
         let shift = i128::from(start.0) + i128::from(duration.0) - i128::from(old.start.0) - i128::from(old.duration.0) - consumed_tail + held_tail;
+        ripple_shift = record(shift, unit)?;
         following = t.items.iter().skip(index + 1).map(|c| (c.id, c.start)).collect();
         for (clip, before) in &following {
             let t = q.find_item(*clip).map(|(t, _)| t).ok_or_else(|| bad(CMD, "following picture missing"))?;
@@ -364,6 +372,19 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if is_spine {
         check_parked_overlap(&q, &links, &context)?;
     }
+    let mut next_id = s.project.next_id;
+    if is_spine {
+        let no_duration = |_: filmcraft_project::ItemId| None;
+        let zero_start = |_: filmcraft_project::ItemId| Tick::ZERO;
+        let rate = q.settings.frame_rate;
+        let mut ctx =
+            filmcraft_edit::EditCtx { next_id: &mut next_id, media_duration: &no_duration, media_start: &zero_start, min_duration: rate.frame_duration() };
+        let head_shift = rate.snap_nearest(tick(i128::from(start.0) - i128::from(old.start.0) - head)?);
+        crate::poema_captions::ripple_foreign(&s.project, sequence, &mut q, old.start, head_shift, &mut ctx)?;
+        let tail_shift = ripple_shift - head_shift;
+        let tail_at = old.end() + head_shift + tail_shift.min(Tick::ZERO);
+        crate::poema_captions::ripple_foreign(&s.project, sequence, &mut q, tail_at, tail_shift, &mut ctx)?;
+    }
     q.check().map_err(|e| bad(CMD, e))?;
     links.check(&q).map_err(|e| bad(CMD, e))?;
     let original_links = crate::poema_components::own_links(&s.project, sequence)?;
@@ -373,7 +394,10 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit("Trim Edit", move |p, _| {
         *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
-        crate::poema_components::save_links(p, sequence, &links)?;
+        p.next_id = next_id;
+        if !links.groups.is_empty() || p.item(sequence).is_some_and(|i| i.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY)) {
+            crate::poema_components::save_links(p, sequence, &links)?;
+        }
         Ok(response)
     })
 }

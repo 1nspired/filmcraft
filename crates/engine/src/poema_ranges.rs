@@ -126,7 +126,11 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         if b <= a || a.0 % frame.0 != 0 || b.0 % frame.0 != 0 || b > q.duration() {
             return Err(bad(CMD, "need whole-frame range within programme"));
         }
-        if q.caption_tracks.iter().any(|t| !t.captions.is_empty()) || !q.program_transitions.is_empty() || !q.audio_crossfades.is_empty() {
+        let caption_owned = crate::poema_captions::owned_tracks(p, seq)?;
+        if q.caption_tracks.iter().any(|t| caption_owned.contains(&t.id) && !t.captions.is_empty())
+            || !q.program_transitions.is_empty()
+            || !q.audio_crossfades.is_empty()
+        {
             return Err(bad(CMD, "range captions/transitions need combined proof"));
         }
         let old_links = own_links(p, seq)?;
@@ -204,6 +208,9 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                 }
             }
             track.items.sort_by_key(|c| c.start);
+        }
+        if intent.ripple {
+            crate::poema_captions::ripple_foreign(p, seq, &mut q, a, a - b, &mut context)?;
         }
         p.next_id = next;
         let mut links = ComponentLinks { schema: 1, groups: vec![] };
