@@ -211,3 +211,143 @@ fn an_explicit_null_frame_is_unset_and_clear_removes_its_presence_once() {
     assert!(meta["settings"]["frame"].is_null());
     assert!(!FrameLayout::read(&s.project, q).unwrap().unwrap().frame_override);
 }
+
+// Original synthetic fresh-placement fixtures by @1nspired. No client media.
+fn uninitialized_half_size() -> (Session, ItemId, Vec<ClipId>, u32, u32) {
+    let (mut s, q, clips, sw, sh) = fixture();
+    let (w, h) = (sw / 2, sh / 2);
+    let p = Arc::make_mut(&mut s.project);
+    let sequence = p.sequence_mut(q).unwrap();
+    sequence.settings.width = w;
+    sequence.settings.height = h;
+    for c in &mut sequence.video_tracks[0].items {
+        c.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value =
+            filmcraft_project::ParamValue::Vec2(Vec2::new(f64::from(w) / 2.0, f64::from(h) / 2.0));
+    }
+    p.item_mut(q).unwrap().metadata.insert("poema.editorial.v1".into(), json!({"schema":1,"settings":{"width":w,"height":h,"fps":24}}).to_string());
+    (s, q, clips, w, h)
+}
+
+#[test]
+fn initialize_fits_every_unposed_picture_and_one_undo_restores_the_entire_fresh_project() {
+    let (mut s, q, clips, w, h) = uninitialized_half_size();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let revision = s.revision;
+    let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+    let params = json!({"baseWidth":w,"baseHeight":h});
+    s.execute("poema.initializePictureLayout", params.clone()).unwrap();
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert_eq!(events.try_recv().unwrap()["command"], "poema.initializePictureLayout");
+    assert!(events.try_recv().is_err());
+    assert!(s.revision > revision);
+    for &clip in &clips {
+        let m = matrix(&s, q, clip, w * 2, h * 2);
+        let a = m.apply(Vec2::ZERO);
+        let b = m.apply(Vec2::new(f64::from(w * 2), f64::from(h * 2)));
+        near(a.x, 0.0);
+        near(a.y, 0.0);
+        near(b.x, f64::from(w));
+        near(b.y, f64::from(h));
+        let c = s.project.sequence(q).unwrap().find_item(clip).unwrap().1;
+        assert!(Reframe::read(c).unwrap().is_none());
+        let old = before.sequence(q).unwrap().find_item(clip).unwrap().1;
+        let mut physical = old.clone();
+        physical.effects = c.effects.clone();
+        assert_eq!(&physical, c);
+    }
+    assert!(!FrameLayout::read(&s.project, q).unwrap().unwrap().frame_override);
+    assert_eq!(s.project.item(q).unwrap().metadata["poema.editorial.v1"], before.item(q).unwrap().metadata["poema.editorial.v1"]);
+    let after = s.project.clone();
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+    assert!(s.execute("poema.initializePictureLayout", params).is_err());
+    assert_eq!(s.project, after);
+    assert_eq!(s.history.undo.len(), depth + 1);
+    assert!(events.try_recv().is_err());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    assert_eq!(events.try_recv().unwrap()["command"], "edit.undo");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+    assert_eq!(events.try_recv().unwrap()["command"], "edit.redo");
+}
+
+#[test]
+fn late_hostile_picture_and_ordinary_projects_cannot_initialize_or_leave_a_partial_fit() {
+    for fault in 0..8 {
+        let (mut s, q, clips, w, h) = uninitialized_half_size();
+        let p = Arc::make_mut(&mut s.project);
+        match fault {
+            0 => {
+                p.item_mut(q).unwrap().metadata.remove("poema.editorial.v1");
+            }
+            1 => {
+                p.sequence_mut(q).unwrap().video_tracks[0].locked = true;
+            }
+            2 => {
+                p.sequence_mut(q).unwrap().find_item_mut(clips[1]).unwrap().1.identity = None;
+            }
+            3 => {
+                p.sequence_mut(q).unwrap().find_item_mut(clips[1]).unwrap().1.effect_mut("motion").unwrap().params.get_mut("rotation").unwrap().value =
+                    filmcraft_project::ParamValue::Float(12.0);
+            }
+            4 => {
+                p.sequence_mut(q).unwrap().find_item_mut(clips[1]).unwrap().1.scale_to_frame = true;
+            }
+            5 => {
+                p.sequence_mut(q)
+                    .unwrap()
+                    .find_item_mut(clips[1])
+                    .unwrap()
+                    .1
+                    .identity
+                    .as_mut()
+                    .unwrap()
+                    .annotations
+                    .insert(filmcraft_project::REFRAME_KEY.into(), json!({"scale":2,"x":0,"y":0}).to_string());
+            }
+            6 => {
+                p.sequence_mut(q).unwrap().settings.par = (2, 1);
+            }
+            _ => {}
+        }
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let revision = s.revision;
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        let mut params = json!({"baseWidth":w,"baseHeight":h});
+        if fault == 7 {
+            params["unproved"] = json!(true);
+        }
+        assert!(s.execute("poema.initializePictureLayout", params).is_err(), "fault {fault}");
+        assert_eq!(s.project, before, "fault {fault}");
+        assert_eq!(s.history.undo.len(), depth, "fault {fault}");
+        assert_eq!(s.revision, revision, "fault {fault}");
+        assert!(events.try_recv().is_err(), "fault {fault}");
+    }
+}
+
+#[test]
+fn initialized_layout_accepts_the_existing_frame_and_pose_commands_without_changing_their_noops() {
+    let (mut s, q, clips, w, h) = uninitialized_half_size();
+    let params = json!({"baseWidth":w,"baseHeight":h});
+    let fresh = s.project.clone();
+    s.execute("poema.setPictureFrame", params.clone()).unwrap();
+    assert_eq!(s.project, fresh);
+    assert!(FrameLayout::read(&s.project, q).unwrap().is_none());
+    s.execute("poema.initializePictureLayout", params).unwrap();
+    let initialized = s.project.clone();
+    s.execute("poema.setPictureFrame", json!({"width":320,"height":640,"baseWidth":w,"baseHeight":h})).unwrap();
+    s.execute("poema.reframePicture", request(clips[0], w, h, json!({"scale":1.333,"x":-0.25,"y":0.5}))).unwrap();
+    assert!(FrameLayout::read(&s.project, q).unwrap().unwrap().frame_override);
+    let posed = s.project.clone();
+    let depth = s.history.undo.len();
+    s.execute("poema.setPictureFrame", json!({"width":320,"height":640,"baseWidth":w,"baseHeight":h})).unwrap();
+    s.execute("poema.reframePicture", request(clips[0], w, h, json!({"scale":1.333,"x":-0.25,"y":0.5}))).unwrap();
+    assert_eq!(s.project, posed);
+    assert_eq!(s.history.undo.len(), depth);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, initialized);
+}

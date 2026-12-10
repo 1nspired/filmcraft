@@ -405,3 +405,82 @@ fn a_journal_subscription_cannot_bypass_upstream_startup_readiness() {
     assert_eq!(reply["id"], 7);
     assert!(reply["error"].as_str().unwrap().contains("starting"));
 }
+
+// @1nspired: exercise authenticated wire -> actual UI queue -> delayed reply. A short
+// injected ordinary budget makes the old hard cutoff observable without a minute-long test.
+fn delayed_control_reply(params: Value, forwarded: bool) -> Value {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = channel::<ControlRequest>();
+    let expected = params.clone();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let read = stream.try_clone().unwrap();
+        serve_lines(read, stream, TOKEN, |method, params| dispatch_control(method, params, &tx, &egui::Context::default(), Duration::from_millis(20)));
+    });
+    let worker = std::thread::spawn(move || {
+        let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut engine_params = expected;
+        engine_params.as_object_mut().unwrap().remove("replyTimeoutMs");
+        assert_eq!(request.params, engine_params, "transport deadline must not reach the engine");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(request.reply.send(json!({"ok": true, "result": "finished"})).is_ok(), forwarded);
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    writeln!(client, "{}", json!({"token": TOKEN, "id": 7, "method": "engine.execute", "params": params})).unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut text = String::new();
+    client.read_to_string(&mut text).unwrap();
+    worker.join().unwrap();
+    server.join().unwrap();
+    serde_json::from_str(text.trim()).unwrap()
+}
+
+#[test]
+fn waited_render_uses_its_forwarded_deadline_across_the_control_queue() {
+    for command in ["file.exportMedia", "agent.renderSequence", "agent.renderVersion", "agent.renderCurrent"] {
+        let args = if command == "file.exportMedia" { json!({"wait": true}) } else { json!({"export": {"wait": true}}) };
+        assert_eq!(
+            delayed_control_reply(json!({"command": command, "params": args, "replyTimeoutMs": 2000}), true),
+            json!({"id": 7, "ok": true, "result": "finished"})
+        );
+    }
+}
+
+#[test]
+fn ordinary_commands_and_old_render_clients_keep_their_existing_reply_budget() {
+    for (command, args) in [("agent.document", json!({})), ("file.exportMedia", json!({"wait": true}))] {
+        let reply = delayed_control_reply(json!({"command": command, "params": args}), false);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "timeout");
+    }
+}
+
+#[test]
+fn invalid_or_non_render_reply_deadlines_are_refused_before_the_queue() {
+    let (tx, rx) = channel::<ControlRequest>();
+    for method in ["engine.execute", "ui.inspect"] {
+        for (command, args, value) in [
+            ("agent.document", json!({}), json!(2000)),
+            ("file.exportMedia", json!({"wait": false}), json!(2000)),
+            ("file.exportMedia", json!({"wait": true}), json!(0)),
+            ("file.exportMedia", json!({"wait": true}), json!(-1)),
+            ("file.exportMedia", json!({"wait": true}), json!(1.5)),
+            ("file.exportMedia", json!({"wait": true}), json!(2147483648u64)),
+            ("file.exportMedia", json!({"wait": true}), json!("2000")),
+        ] {
+            let reply = dispatch_control(
+                method.into(),
+                json!({"command": command, "params": args, "replyTimeoutMs": value}),
+                &tx,
+                &egui::Context::default(),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(reply["error"].as_str().unwrap().contains("replyTimeoutMs"));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}

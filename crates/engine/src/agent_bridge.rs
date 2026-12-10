@@ -179,6 +179,8 @@ fn allowed(id: &str) -> bool {
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
+            | "poema.fileSequence"
+            | "poema.setWalkState"
             | "poema.clearHeld"
             | "poema.recordInterchangeImport"
             | "poema.setAudioSyncState"
@@ -200,7 +202,11 @@ fn allowed(id: &str) -> bool {
             | "poema.insertComponents"
             | "poema.trimComponents"
             | "poema.setSyncOffset"
+            | "poema.bindCameraProgram"
+            | "poema.materializeCameraProgram"
+            | "poema.offsetCameraProgram"
             | "poema.reframePicture"
+            | "poema.initializePictureLayout"
             | "poema.setPictureFrame"
             | "poema.beatOverlays"
             | "poema.audioCrossfade"
@@ -512,6 +518,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
         spec("poema.setSyncOffset", "Set linked sound sync offset", crate::poema_components::sync_offset, true),
+        spec("poema.bindCameraProgram", "Bind camera-program components", crate::poema_camera_program::bind, true),
+        spec("poema.materializeCameraProgram", "Materialize camera-program sound", crate::poema_camera_program::materialize, true),
+        spec("poema.offsetCameraProgram", "Set camera scratch offset", crate::poema_camera_program::offset, true),
         spec("poema.exciseRange", "Excise programme range", crate::poema_ranges::excise, true),
         spec("poema.isolateScratch", "Isolate camera scratch", crate::poema_scratch::isolate, true),
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
@@ -522,6 +531,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
         spec("poema.trimComponents", "Trim Edit", crate::poema_linked_trim::apply, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
+        spec("poema.initializePictureLayout", "Initialize picture layout", crate::poema_framing::initialize, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
         spec("poema.beatOverlays", "Conform beat overlay edges", crate::poema_beat_overlays::apply, true),
         spec("poema.audioCrossfade", "Set audio crossfade", crate::poema_audio_crossfades::set, true),
@@ -564,6 +574,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
         spec("agent.holdCurrent", "Hold published native finish", crate::poema_versions::hold_current, true),
+        spec("agent.previewImportedVersion", "Prepare imported historical version selection", crate::agent_preview::preview_imported_version, false),
+        spec("agent.previewImportedVersionDraft", "Prepare private imported historical draft", crate::agent_preview::preview_imported_version_draft, false),
         spec("agent.checkoutVersion", "Checkout immutable native version", crate::poema_versions::checkout, true),
         spec("agent.restoreVersion", "Restore immutable native version", crate::poema_versions::restore, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
@@ -598,6 +610,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         CommandSpec {
             params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"props":boundedEditorialObject,"name":str?,"documentTitle":str?}; documentTitle is required exactly when the saved document declares a name"#,
             ..spec("poema.setSequenceRecord", "Set Poema sequence catalog metadata", crate::poema_sequences::record, true)
+        },
+        spec("poema.setWalkState", "Set current Poema trip state", crate::poema_sequences::walk, true),
+        CommandSpec {
+            params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"toBin":str}"#,
+            ..spec("poema.fileSequence", "File Poema sequence in a bin", crate::poema_versions::file_sequence, true)
         },
         spec("poema.recordInterchangeImport", "Record native interchange provenance", crate::poema_interchange::record, true),
         spec("poema.setAudioSyncState", "Set current native audio audition state", crate::poema_audio_sync::set, true),

@@ -1,5 +1,18 @@
 # Poema essential state in fcproj files
 
+Camera-program work in development uses extension **v14** for the native
+`poema.cameraProgram.v1` component bindings, virtual/stored presentation,
+independent link/sync intent, import-conform residuals and offset receipts.
+The audible source/record clocks stay in ordinary native audio clips. Current
+or archived camera-program state requires v14; a mislabeled older extension
+refuses. Files without this feature retain their prior writer version. The
+v7 floor, reserved v11, v12 audio auditions, v13 trips, Unix lease restriction
+and upstream schema/craft-libs numbers remain unchanged. This family is not
+qualified until its import, Undo, persistence and render proofs pass.
+The existing audio-audition hostile future-version input advances v14 to v15;
+every refusal assertion stays unchanged. A separate codec test preserves
+current and archived-only camera bindings and rejects a v13 downgrade.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
@@ -448,3 +461,70 @@ the command.
 This adds no persisted field or extension migration. The existing writer floor,
 reserved v11, upstream schema and craft-libs revision stay unchanged. The
 existing Unix-only managed-file lease policy also stays unchanged.
+
+
+## Operational walked-trip state (v13)
+
+`poema.walk.v1` on a managed sequence stores its bounded current department,
+ordered stop receipts, staging, retry count, paced wait and cumulative tally.
+It is command-owned Project state and participates in normal native Undo,
+save/copy/reopen and autosave. It is separate from the immutable picture/sound
+cut and catalog record: opening a department never rewrites an archived cut.
+Its signature exclusion is identical in scope to the operational held pointer;
+picture, sound, sources, carriers, other annotations and catalog remain signed.
+Archived snapshots retain their original trip data; future cut publication
+cannot mutate them. Historical cut selection retains the live trip state.
+Current or archive-only trip data requires extension v13; v11 stays reserved.
+No upstream schema/dependency/UI/renderer change. Managed files remain Unix-only.
+
+## Sequence filing and immutable cuts
+
+`poema.fileSequence` changes only the current sequence record's `bin` and,
+when filing into an event, removes `superseded`. The complete action is one
+native edit and Undo. Existing archive snapshots and their full-item signature
+algorithm remain unchanged. Later publication permits only those two catalog
+fields to differ from an independently verified archive; every other field,
+media interpretation, setting and allocator value remains covered by the
+original signature. Historical cut selection retains current catalog filing.
+
+For a pending finish, filing first verifies its exact live base and then updates
+that base in the same native edit. Approval adopts the immutable candidate cut
+while retaining current filing; rejection retains the standing cut and filing.
+An already-diverged base refuses. An archived or held import without a native
+sequence record still needs its bootstrap proof. This adds no persisted field,
+extension migration, renderer, dependency, UI or upstream schema change. The
+v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
+
+### Saved camera receipt history
+
+The existing required version14 camera-program binding also retains saved
+scratch-offset receipts when their field presence, schema, counts and existing
+256-record/128KiB bounds are proved. No upstream schema or extension version is
+added. A receipt is historical evidence: its range, rate, target and census may
+describe an earlier cut. Importing one never executes its target or changes
+current synchronization, source clocks, clip identities or audibility.
+
+Opaque receipt ids and ordered repeated ids are preserved, as existing native
+offset commands allow. Absent versus empty history stays distinct. Invalid or
+unproved history refuses before publication. Current source/record conformance,
+rich-profile and residual-edit fences remain in force. This is separate from
+full historical-version import and does not qualify the UI202-held work.
+
+### Command-built retained historical agent drafts
+
+`agent.previewImportedVersionDraft` accepts only an original ticket, a scoped command-created preview, and the exact sequence/version address. It uses the same legacy-floor, immutable standing-checkpoint, namespace and outside-sequence guards as human historical import. The imported target and all amended graphs remain private. Cancellation/discard does not add an archive entry. Final publication requires the existing editor-grounded agent restore stamp; the immutable target and new agent head enter history together with one owned edit. Undo restores the previous current cut while retaining the append-only history. Stale editor/project/history basis, replacement JSON and replay refuse. This uses existing history encoding; no extension or upstream schema version changes.
+
+## Bound camera-program editing and receipt retention
+
+Every native clone-and-check edit validates camera bindings, including ordinary
+FilmCraft trims. An edit that strands virtual sound refuses before project,
+Undo or journal publication. Edit bound picture and sound together, or use the
+existing camera-audio materialization command before independent edits. Ordinary
+unbound sequences retain FilmCraft behavior.
+
+The current camera program keeps a recent receipt suffix within both 256 entries
+and 128 KiB of total serialized camera metadata. A new offset rotates the oldest
+receipts instead of permanently disabling later offsets or materialization.
+Undo and immutable essential-history snapshots retain their own prior receipt
+values; the current suffix is not a complete historical ledger. Fresh import
+still enforces its existing receipt bounds. No extension version changes.

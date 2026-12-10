@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
 // v11 belongs to the separately held film-format work. Do not admit its state
 // without that implementation/proof merely because this build supports v12.
-const VERSION: u32 = 12;
+const VERSION: u32 = 14;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -75,6 +75,12 @@ fn has_scratch(project: &Project) -> bool {
 }
 fn error(s: impl Into<String>) -> FormatError {
     FormatError::Corrupt(s.into())
+}
+fn has_walk(project: &Project) -> bool {
+    project.items.values().any(|i| i.metadata.contains_key("poema.walk.v1"))
+}
+fn has_camera_program(project: &Project) -> bool {
+    project.items.values().any(|i| i.metadata.contains_key("poema.cameraProgram.v1"))
 }
 fn has_audio_sync(project: &Project) -> bool {
     !project.poema_audio_sync.is_empty()
@@ -176,12 +182,14 @@ fn restore(core: &mut Value, entries: &[Entry]) -> Result<(), FormatError> {
 }
 pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Option<&SequenceHistory>, pretty: bool) -> Result<Vec<u8>, FormatError> {
     filmcraft_project::validate_audio_sync_state(project).map_err(error)?;
+    filmcraft_project::validate_walk_state(project).map_err(error)?;
     history.cloned().unwrap_or_default().validate_project(project).map_err(error)?;
     filmcraft_project::AudioWindow::validate_project(project).map_err(error)?;
     if let Some(history) = history {
         for versions in history.versions.values() {
             for version in versions.values() {
                 filmcraft_project::validate_audio_sync_state(&version.snapshot).map_err(error)?;
+                filmcraft_project::validate_walk_state(&version.snapshot).map_err(error)?;
                 filmcraft_project::AudioWindow::validate_project(&version.snapshot).map_err(error)?;
             }
         }
@@ -198,8 +206,12 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
     }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if has_audio_sync(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot)) {
+        let version = if has_camera_program(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_camera_program(&v.snapshot)) {
             VERSION
+        } else if has_walk(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_walk(&v.snapshot)) {
+            13
+        } else if has_audio_sync(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot)) {
+            12
         } else if !history.fit_pick_records.is_empty() {
             10
         } else if has_scratch(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_scratch(&v.snapshot)) {
@@ -294,10 +306,20 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
     if extension_version < 12 && (has_audio_sync(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot))) {
         return Err(error("native audio auditions require Poema extension version 12"));
     }
+    if extension_version < 13 && (has_walk(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_walk(&v.snapshot))) {
+        return Err(error("native trip state requires Poema extension version 13"));
+    }
+    if extension_version < 14
+        && (has_camera_program(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_camera_program(&v.snapshot)))
+    {
+        return Err(error("native camera-program relationships require Poema extension version 14"));
+    }
+    filmcraft_project::validate_walk_state(&loaded.project).map_err(error)?;
     filmcraft_project::validate_audio_sync_state(&loaded.project).map_err(error)?;
     for versions in history.versions.values() {
         for version in versions.values() {
             filmcraft_project::validate_audio_sync_state(&version.snapshot).map_err(error)?;
+            filmcraft_project::validate_walk_state(&version.snapshot).map_err(error)?;
         }
     }
     // Detect the feature only at typed Project metadata addresses. Ruling words

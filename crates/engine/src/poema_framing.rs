@@ -11,6 +11,13 @@ use std::collections::BTreeMap;
 const EDITORIAL: &str = "poema.editorial.v1";
 const RF: &str = "poema.reframePicture";
 const FRAME: &str = "poema.setPictureFrame";
+const INITIALIZE: &str = "poema.initializePictureLayout";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InitializeIntent {
+    base_width: u32,
+    base_height: u32,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReframeIntent {
@@ -100,6 +107,37 @@ fn save(p: &mut Project, id: ItemId, q: Sequence, layout: FrameLayout, meta: Val
         item.metadata.insert(EDITORIAL.into(), serde_json::to_string(&meta).map_err(|e| bad(command, e.to_string()))?);
     }
     Ok(())
+}
+/// A newly placed picture has centred Motion at 100%, even when its source
+/// dimensions differ from the canvas. Establish contain fit and its existing
+/// layout representation together, before any saved pose or frame override.
+/// Arbitrary existing Motion is never adopted or overwritten by this command.
+pub(crate) fn initialize(s: &mut Session, params: &Value) -> Result<Value> {
+    let i: InitializeIntent = serde_json::from_value(params.clone()).map_err(|e| bad(INITIALIZE, e.to_string()))?;
+    let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    s.edit("Initialize picture layout", move |p, _| {
+        let (layout, meta, present) = context(p, id, i.base_width, i.base_height, INITIALIZE)?;
+        if present || layout.frame_override {
+            return Err(bad(INITIALIZE, "picture layout initialization needs an uninitialized base canvas"));
+        }
+        let mut q = p.sequence(id).ok_or(EngineError::NoSequence)?.clone();
+        let mut poses = vec![];
+        for track in &q.video_tracks {
+            for c in &track.items {
+                if track.locked || c.identity.is_none() || Reframe::read(c).map_err(|e| bad(INITIALIZE, e))?.is_some() {
+                    return Err(bad(INITIALIZE, "picture layout initialization needs unlocked identified unposed pictures"));
+                }
+                let pose = layout.pose(p, &q, c, None).map_err(|e| bad(INITIALIZE, e))?;
+                check_motion(c, PicturePose { scale: 100.0, ..pose }, INITIALIZE)?;
+                poses.push((c.id, pose));
+            }
+        }
+        for (clip, pose) in poses {
+            install_motion(q.find_item_mut(clip).ok_or_else(|| bad(INITIALIZE, "picture disappeared"))?.1, pose, INITIALIZE)?;
+        }
+        save(p, id, q, layout, meta, INITIALIZE)?;
+        Ok(json!({"layout":layout}))
+    })
 }
 pub(crate) fn reframe(s: &mut Session, params: &Value) -> Result<Value> {
     let i: ReframeIntent = serde_json::from_value(params.clone()).map_err(|e| bad(RF, e.to_string()))?;

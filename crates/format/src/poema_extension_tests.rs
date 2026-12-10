@@ -27,7 +27,7 @@ fn current_and_archive_only_audio_auditions_require_v12_and_roundtrip_exactly() 
         let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(wire["project"].get("poema_audio_sync").is_none());
         assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
-        for old in [7, 10, 11, 13] {
+        for old in [7, 10, 11, 15] {
             wire["poema_extension"]["version"] = serde_json::json!(old);
             assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "mislabeled version {old}");
         }
@@ -520,4 +520,85 @@ fn native_fit_pick_receipts_use_only_their_own_extension_and_refuse_old_numberin
     mislabeled["poema_extension"]["version"] = serde_json::json!(9);
     let error = decode(&serde_json::to_vec(&mislabeled).unwrap()).unwrap_err().to_string();
     assert!(error.contains("fit-pick receipts require Poema extension version 10"), "{error}");
+}
+
+#[test]
+fn trip_state_is_required_in_current_and_archive_only_files_and_never_accepted_by_older_readers() {
+    let (mut p, mut history) = fixture();
+    let id = p.sequences().next().unwrap().id;
+    let meta: Value = serde_json::from_str(&p.item(id).unwrap().metadata["poema.editorial.v1"]).unwrap();
+    let mut meta = meta;
+    meta["project_id"] = serde_json::json!("p_fixture");
+    meta["sequence_id"] = serde_json::json!("q_fixture");
+    p.item_mut(id).unwrap().metadata.insert("poema.editorial.v1".into(), meta.to_string());
+    let state = serde_json::json!({"schema":1,"project_id":meta["project_id"],"sequence_id":meta["sequence_id"],"walk":{"stops":[{"label":"Own section","status":"passed"}],"cursor":1,"done":true,"flagged":0,"tally":{"uses":{},"names":{},"spans":[],"story_tod":null}}});
+    p.item_mut(id).unwrap().metadata.insert("poema.walk.v1".into(), state.to_string());
+    for versions in history.versions.values_mut() {
+        for v in versions.values_mut() {
+            Arc::make_mut(v).snapshot = Arc::new(p.clone());
+        }
+    }
+    for live in [p.clone(), fixture().0] {
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        wire["poema_extension"]["version"] = serde_json::json!(12);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 13"));
+    }
+    p.item_mut(id).unwrap().metadata.insert("poema.walk.v1".into(), "{}".into());
+    assert!(try_encode_with_history(&p, None, None, false).is_err());
+}
+
+// Original synthetic codec-only metadata. Engine/host proofs independently
+// establish the actual physical binding; this guards loss through archives.
+#[test]
+fn current_and_archive_only_camera_program_state_requires_v14_and_keeps_core_schema() {
+    use filmcraft_media::{Generator, MediaSource, generators::GeneratorSource};
+    use filmcraft_project::{MediaClip, MediaRef};
+    let (mut p, mut history) = fixture();
+    let id = p.sequences().next().unwrap().id;
+    let rate = FrameRate::FPS_24;
+    let generated = GeneratorSource::new(Generator::BarsAndTone, 96, 64, rate, rate.tick_of(96));
+    let media = MediaClip {
+        media: MediaRef::Generator(generated.generator.clone()),
+        info: generated.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        identity: None,
+    };
+    let item = p.add_item("Own generated codec sound", Label::Iris, ItemKind::Media(Box::new(media)), None);
+    let sound = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    p.sequence_mut(id).unwrap().audio_tracks[0].items.push(sound);
+    let q = p.sequence(id).unwrap();
+    let state = serde_json::json!({"schema":1,"cameraTrack":q.audio_tracks[0].id.0,"components":[{"picture":q.video_tracks[0].items[0].id.0,"sound":q.audio_tracks[0].items[0].id.0,"virtualComponent":false,"hostMuted":true,"linkOffset":"0","rootSyncOffset":"254016","clipSyncOffset":null,"conformResidual":"0"}],"rootSyncMapPresent":true,"receiptsPresent":false,"receipts":[]}).to_string();
+    p.item_mut(id).unwrap().metadata.insert("poema.cameraProgram.v1".into(), state.clone());
+    for versions in history.versions.values_mut() {
+        for version in versions.values_mut() {
+            Arc::make_mut(version).snapshot = Arc::new(p.clone());
+        }
+    }
+    for archive_only in [false, true] {
+        let live = if archive_only { fixture().0 } else { p.clone() };
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["schema_version"], SCHEMA_VERSION);
+        assert_eq!(wire["poema_extension"]["version"], 14);
+        wire["poema_extension"]["version"] = serde_json::json!(13);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("version 14"));
+        wire["format"] = serde_json::json!(FORMAT_ID);
+        wire.as_object_mut().unwrap().remove("poema_extension");
+        wire["project"]["items"][id.0.to_string()]["metadata"]["poema.cameraProgram.v1"] = serde_json::json!(state);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+    }
 }
