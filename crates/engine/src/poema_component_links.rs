@@ -42,6 +42,42 @@ fn store(p: &mut filmcraft_project::Project, seq: ItemId, state: &ComponentLinks
     p.item_mut(seq).ok_or(crate::EngineError::NoSequence)?.metadata.insert(COMPONENT_LINKS_KEY.into(), raw);
     Ok(())
 }
+
+/// The ordinary deletion algebra owns geometry and linked selection. Keep its
+/// surviving canonical groups, or dissolve a group that no longer has picture
+/// and sound. Unmanaged projects and every other command retain their old law.
+pub(crate) fn reconcile_deletion(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId) -> Result<()> {
+    if before.item(seq).is_none_or(|i| !i.metadata.contains_key(COMPONENT_LINKS_KEY)) {
+        return Ok(());
+    }
+    let prior = state(before, seq)?;
+    let mut next = prior.clone();
+    let q = p.sequence_mut(seq).ok_or(crate::EngineError::NoSequence)?;
+    let mut groups = Vec::new();
+    for mut group in std::mem::take(&mut next.groups) {
+        let mut survivors = Vec::new();
+        for member in &group.members {
+            let id = ClipId(link_address(member).map_err(|e| bad(CMD, e))?);
+            if let Some((track, _)) = q.find_item(id) {
+                let kind = q.track(track).ok_or(crate::EngineError::NoSequence)?.kind;
+                survivors.push((member.clone(), id, kind));
+            }
+        }
+        group.members = survivors.iter().map(|(member, _, _)| member.clone()).collect();
+        group.offsets.retain(|member, _| group.members.contains(member));
+        group.sync_offsets.retain(|member, _| group.members.contains(member));
+        let videos = survivors.iter().filter(|(_, _, kind)| *kind == TrackKind::Video).count();
+        if videos == 1 && group.members.len() >= 2 {
+            groups.push(group);
+        } else {
+            for (_, id, _) in survivors {
+                q.find_item_mut(id).ok_or_else(|| bad(CMD, "linked component disappeared"))?.1.link = None;
+            }
+        }
+    }
+    next.groups = groups;
+    if next == prior { next.check(q).map_err(|e| bad(CMD, e)) } else { store(p, seq, &next) }
+}
 fn saved_precision(tick: i128) -> Result<String> {
     // One microsecond is exact in FilmCraft's clock. Round each signed baseline,
     // never record or source geometry. Saved-precision host parity is checked

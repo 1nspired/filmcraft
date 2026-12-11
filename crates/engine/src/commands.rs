@@ -2231,7 +2231,7 @@ fn build() -> Vec<CommandSpec> {
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
-                s.edit_sequence("Clear", |q, _, st| {
+                s.edit_sequence_deleting("Clear", |q, _, st| {
                     edit::delete_items(q, &sel);
                     st.selection.clear();
                     let live = deletable_captions(q, &caps);
@@ -2267,7 +2267,7 @@ fn build() -> Vec<CommandSpec> {
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
-                s.edit_sequence("Ripple Delete", |q, _, st| {
+                s.edit_sequence_deleting("Ripple Delete", |q, _, st| {
                     let spans = edit::ripple_delete_items(q, &sel)?;
                     if st.ripple_sequence_markers {
                         for r in spans.iter().rev() {
