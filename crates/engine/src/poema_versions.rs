@@ -808,7 +808,7 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             q.check().map_err(|e| bad(SELECT, e))?;
         }
     }
-    let link_repairs = crate::poema_component_links::reconcile_saved_positions(&mut live)?;
+    let link_repairs = crate::poema_component_links::reconcile_saved_sequence(&mut live, id)?;
     if live == *s.project {
         return Ok(json!({"protocol":1,"version":version,"changed":false,"revision":s.revision}));
     }

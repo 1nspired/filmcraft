@@ -233,9 +233,9 @@ fn nudge_time(s: &mut Session, frames: i64) -> Result<Value> {
     s.edit_sequence("Nudge", |q, ctx, _| {
         let direct: Vec<_> = moves.iter().map(|m| m.0).collect();
         let protection = crate::poema_human_trim::capture_gesture(q, &direct, human);
-        let result = edit::move_items(q, &moves, false, ctx)?;
+        edit::move_items(q, &moves, false, ctx)?;
         crate::poema_human_trim::protect_gesture(q, protection);
-        Ok(result)
+        Ok(())
     })?;
     Ok(json!({"delta": d.0}))
 }
@@ -275,9 +275,9 @@ fn nudge_track(s: &mut Session, up: bool) -> Result<Value> {
     s.edit_sequence("Nudge", |q, ctx, _| {
         let direct: Vec<_> = moves.iter().map(|m| m.0).collect();
         let protection = crate::poema_human_trim::capture_gesture(q, &direct, human);
-        let result = edit::move_items(q, &moves, false, ctx)?;
+        edit::move_items(q, &moves, false, ctx)?;
         crate::poema_human_trim::protect_gesture(q, protection);
-        Ok(result)
+        Ok(())
     })?;
     Ok(json!({"moved": moves.len()}))
 }

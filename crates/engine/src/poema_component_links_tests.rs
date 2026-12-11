@@ -527,6 +527,52 @@ fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rew
         p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += rate.tick_of(1);
         let repairs = crate::poema_component_links::reconcile_saved_positions(&mut p).unwrap();
         assert_eq!(repairs.len(), 1);
+        // The selected cut may not silently repair another cut's saved intent.
+        let source = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+        let other = p.new_sequence("Other saved cut", filmcraft_project::SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 1, None);
+        let native = p.alloc_id();
+        let mut picture = p
+            .make_track_item(
+                source,
+                filmcraft_project::TrackKind::Video,
+                Tick::ZERO,
+                filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(2 * nominal)),
+                rate,
+            )
+            .unwrap();
+        let mut sound = p
+            .make_track_item(
+                source,
+                filmcraft_project::TrackKind::Audio,
+                rate.tick_of(1),
+                filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(2 * nominal)),
+                rate,
+            )
+            .unwrap();
+        picture.effects.clear();
+        sound.effects.clear();
+        picture.link = Some(native);
+        sound.link = Some(native);
+        let members = vec![picture.id.0.to_string(), sound.id.0.to_string()];
+        let zero = members.iter().map(|id| (id.clone(), "0".to_owned())).collect();
+        let links = ComponentLinks {
+            schema: 1,
+            groups: vec![filmcraft_project::ComponentLink {
+                native: native.to_string(),
+                id: "other_original".into(),
+                members,
+                offsets: zero,
+                sync_offsets: Default::default(),
+                provenance: json!({"fixture":"scoped restore"}),
+            }],
+        };
+        let mut links = links;
+        links.groups[0].sync_offsets = links.groups[0].offsets.clone();
+        let other_q = p.sequence_mut(other).unwrap();
+        other_q.video_tracks[0].items.push(picture);
+        other_q.audio_tracks[0].items.push(sound);
+        p.item_mut(other).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+        let other_before = serde_json::to_vec(p.item(other).unwrap()).unwrap();
         let mut meta: Value = serde_json::from_str(&p.item(seq).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
         meta["root"]["version"] = json!(2);
         p.item_mut(seq).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), serde_json::to_string(&meta).unwrap());
@@ -558,6 +604,7 @@ fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rew
         assert_eq!(group.sync_offsets[&a.0.to_string()], rate.tick_of(1).0.to_string());
         assert_eq!(serde_json::to_vec(s.project.sequence(seq).unwrap()).unwrap(), serde_json::to_vec(archive.snapshot.sequence(seq).unwrap()).unwrap());
         assert_eq!(serde_json::to_vec(&*s.sequence_history.versions["p_sync|q_sync"][&1]).unwrap(), saved);
+        assert_eq!(serde_json::to_vec(s.project.item(other).unwrap()).unwrap(), other_before);
         assert_eq!(s.history.undo.len(), depth + 1);
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());

@@ -147,6 +147,17 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
 /// clip or changing the recorded baseline. Immutable archive snapshots stay raw.
 pub(crate) fn reconcile_saved_positions(p: &mut filmcraft_project::Project) -> Result<Vec<Value>> {
     let sequences: Vec<_> = p.sequences().filter(|i| i.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|i| i.id).collect();
+    reconcile_saved_positions_in(p, sequences)
+}
+
+pub(crate) fn reconcile_saved_sequence(p: &mut filmcraft_project::Project, sequence: ItemId) -> Result<Vec<Value>> {
+    if !p.item(sequence).ok_or(crate::EngineError::NoSequence)?.metadata.contains_key(COMPONENT_LINKS_KEY) {
+        return Ok(Vec::new());
+    }
+    reconcile_saved_positions_in(p, vec![sequence])
+}
+
+fn reconcile_saved_positions_in(p: &mut filmcraft_project::Project, sequences: Vec<ItemId>) -> Result<Vec<Value>> {
     let mut receipts = Vec::new();
     for seq in sequences {
         let mut links = state(p, seq)?;
