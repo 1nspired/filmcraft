@@ -444,3 +444,121 @@ fn moving_a_whole_linked_pair_keeps_original_sync_and_ordinary_projects_keep_no_
         }
     }
 }
+
+fn stale_saved_sync_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (Session, filmcraft_project::ItemId, ClipId, Vec<u8>) {
+    use filmcraft_project::{SequenceHistory, SequenceVersion};
+    let (mut s, seq, _video, audio) = delete_fixture(rate, nominal);
+    let a = audio[4];
+    let q = s.active_sequence().unwrap();
+    let meta = json!({"schema":1,"project_id":"p_sync","sequence_id":"q_sync","root":{"version":1},"settings":{"width":q.settings.width,"height":q.settings.height,"fps":q.settings.frame_rate.as_f64()},"fields":["version"],"tracks":{},"assets":{},"links":{}});
+    s.execute("poema.setSequenceMetadata", json!({"metadata":meta})).unwrap();
+    let mut old = (*s.project).clone();
+    old.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += rate.tick_of(1);
+    let old = Arc::new(old);
+    let mut history = SequenceHistory::default();
+    history
+        .insert(SequenceVersion {
+            project_id: "p_sync".into(),
+            sequence_id: "q_sync".into(),
+            native_sequence: seq,
+            version: 1,
+            signature: crate::poema_versions::signature(&old, seq).unwrap(),
+            snapshot: old.clone(),
+        })
+        .unwrap();
+    s.project = old;
+    s.sequence_history = Arc::new(history);
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+    (s, seq, a, bytes)
+}
+
+#[test]
+fn opening_an_old_stale_sync_file_repairs_only_live_intent_and_keeps_source_and_archive_bytes() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        let (source, seq, a, bytes) = stale_saved_sync_fixture(rate, nominal);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("old-stale.fcproj");
+        std::fs::write(&file, &bytes).unwrap();
+        let mut opened = Session::default();
+        opened.prefs.media_analysis.auto_transcribe = false;
+        let empty = opened.project.clone();
+        let result = opened.execute("file.open", json!({"path":file}));
+        if !cfg!(unix) {
+            assert!(result.unwrap_err().to_string().contains("managed file leases are not proved on this platform"));
+            assert!(Arc::ptr_eq(&opened.project, &empty));
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            continue;
+        }
+        let result = result.unwrap();
+        assert_eq!(result["linkTimingRepairs"][0]["clips"], 1);
+        assert!(opened.is_dirty());
+        assert_eq!(opened.history.undo.len(), 0);
+        assert_eq!(serde_json::to_vec(opened.project.sequence(seq).unwrap()).unwrap(), serde_json::to_vec(source.project.sequence(seq).unwrap()).unwrap());
+        let links = ComponentLinks::read(&opened.project, seq).unwrap().unwrap();
+        let group = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+        assert_eq!(group.sync_offsets[&a.0.to_string()], rate.tick_of(1).0.to_string());
+        assert_eq!(serde_json::to_vec(&*opened.sequence_history).unwrap(), serde_json::to_vec(&*source.sequence_history).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let copy = dir.path().join("corrected.fcproj");
+        opened.execute("file.saveCopy", json!({"path":copy})).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let mut reopened = Session::default();
+        reopened.prefs.media_analysis.auto_transcribe = false;
+        let reply = reopened.execute("file.open", json!({"path":copy})).unwrap();
+        assert!(reply.get("linkTimingRepairs").is_none());
+        assert!(!reopened.is_dirty());
+        assert_eq!(ComponentLinks::read(&reopened.project, seq).unwrap().unwrap(), links);
+        assert_eq!(serde_json::to_vec(&*reopened.sequence_history).unwrap(), serde_json::to_vec(&*source.sequence_history).unwrap());
+    }
+}
+
+#[test]
+fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rewriting_the_archive() {
+    use filmcraft_project::SequenceVersion;
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, nominal);
+        let archive = s.sequence_history.versions["p_sync|q_sync"][&1].clone();
+        let saved = serde_json::to_vec(&*archive).unwrap();
+        let mut p = (*s.project).clone();
+        p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += rate.tick_of(1);
+        let repairs = crate::poema_component_links::reconcile_saved_positions(&mut p).unwrap();
+        assert_eq!(repairs.len(), 1);
+        let mut meta: Value = serde_json::from_str(&p.item(seq).unwrap().metadata[crate::poema_metadata::KEY]).unwrap();
+        meta["root"]["version"] = json!(2);
+        p.item_mut(seq).unwrap().metadata.insert(crate::poema_metadata::KEY.into(), serde_json::to_string(&meta).unwrap());
+        s.project = Arc::new(p);
+        let mut history = (*s.sequence_history).clone();
+        history
+            .insert(SequenceVersion {
+                project_id: "p_sync".into(),
+                sequence_id: "q_sync".into(),
+                native_sequence: seq,
+                version: 2,
+                signature: crate::poema_versions::signature(&s.project, seq).unwrap(),
+                snapshot: s.project.clone(),
+            })
+            .unwrap();
+        s.sequence_history = Arc::new(history);
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let token = s.execute("agent.snapshot", json!({})).unwrap()["token"].clone();
+        let reply = s
+            .execute(
+                "agent.restoreVersion",
+                json!({"token":token,"sequence":seq.0,"version":1,"stamp":{"created":"2026-12-11T00:00:00Z","diff":{"author":"human","restored_from":1}}}),
+            )
+            .unwrap();
+        assert_eq!(reply["linkTimingRepairs"][0]["clips"], 1);
+        let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        let group = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+        assert_eq!(group.sync_offsets[&a.0.to_string()], rate.tick_of(1).0.to_string());
+        assert_eq!(serde_json::to_vec(s.project.sequence(seq).unwrap()).unwrap(), serde_json::to_vec(archive.snapshot.sequence(seq).unwrap()).unwrap());
+        assert_eq!(serde_json::to_vec(&*s.sequence_history.versions["p_sync|q_sync"][&1]).unwrap(), saved);
+        assert_eq!(s.history.undo.len(), depth + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+        assert_eq!(serde_json::to_vec(&*s.sequence_history.versions["p_sync|q_sync"][&1]).unwrap(), saved);
+    }
+}

@@ -5607,9 +5607,10 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     }
+    let link_repairs = crate::poema_component_links::reconcile_saved_positions(&mut loaded.project)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
-    install_project_owned(s, loaded.project, Some(path.to_string()), true, lease.clone());
+    install_project_owned(s, loaded.project, Some(path.to_string()), link_repairs.is_empty(), lease.clone());
     s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(view) = loaded.view.filter(|_| s.prefs.timeline.restore_open_sequences) {
         s.restore_project_view(view);
@@ -5624,7 +5625,11 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    let mut reply = json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing});
+    if !link_repairs.is_empty() {
+        reply["linkTimingRepairs"] = json!(link_repairs);
+    }
+    Ok(reply)
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
@@ -5636,9 +5641,10 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     };
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
-    let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    let mut loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     crate::project_owner::platform(&loaded.project)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
+    let link_repairs = crate::poema_component_links::reconcile_saved_positions(&mut loaded.project)?;
     install_project_owned(s, loaded.project, c.meta.project_path.clone(), false, lease);
     s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(seq) = s.state.active_sequence {
@@ -5663,7 +5669,11 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    let mut reply = json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision});
+    if !link_repairs.is_empty() {
+        reply["linkTimingRepairs"] = json!(link_repairs);
+    }
+    Ok(reply)
 }
 
 /// Where auto-saves of the current project go.

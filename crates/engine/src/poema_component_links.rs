@@ -142,6 +142,57 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     Ok(())
 }
 
+/// Old readers saved a person's relative moves without updating sync intent.
+/// Conform only that demonstrable record-position mismatch, without moving any
+/// clip or changing the recorded baseline. Immutable archive snapshots stay raw.
+pub(crate) fn reconcile_saved_positions(p: &mut filmcraft_project::Project) -> Result<Vec<Value>> {
+    let sequences: Vec<_> = p.sequences().filter(|i| i.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|i| i.id).collect();
+    let mut receipts = Vec::new();
+    for seq in sequences {
+        let mut links = state(p, seq)?;
+        let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+        let mut count = 0usize;
+        let mut maximum = 0i128;
+        for group in &mut links.groups {
+            let picture = group
+                .members
+                .iter()
+                .filter_map(|id| link_address(id).ok())
+                .filter_map(|id| q.find_item(ClipId(id)))
+                .find(|(track, _)| q.track(*track).is_some_and(|t| t.kind == TrackKind::Video))
+                .map(|(_, c)| c.start)
+                .ok_or_else(|| bad(CMD, "linked picture missing"))?;
+            for member in &group.members {
+                let (track, clip) = q.find_item(ClipId(link_address(member).map_err(|e| bad(CMD, e))?)).ok_or_else(|| bad(CMD, "linked clip missing"))?;
+                if q.track(track).is_none_or(|t| t.kind != TrackKind::Audio) {
+                    continue;
+                }
+                let baseline = link_tick(&group.offsets[member]).map_err(|e| bad(CMD, e))?;
+                let sync = link_tick(&group.sync_offsets[member]).map_err(|e| bad(CMD, e))?;
+                let intended = i128::from(picture.0) + i128::from(baseline.0) + i128::from(sync.0);
+                // The existing Poema placement law clamps at zero and settles
+                // a six-decimal intent to a record frame within one microsecond.
+                if (i128::from(clip.start.0) - intended.max(0)).abs() <= 254016 {
+                    continue;
+                }
+                let next = i128::from(clip.start.0) - i128::from(picture.0) - i128::from(baseline.0);
+                let next = i64::try_from(next)
+                    .ok()
+                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
+                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
+                maximum = maximum.max((i128::from(next) - i128::from(sync.0)).abs());
+                group.sync_offsets.insert(member.clone(), next.to_string());
+                count += 1;
+            }
+        }
+        if count > 0 {
+            store(p, seq, &links)?;
+            receipts.push(json!({"sequence":seq.0,"clips":count,"maximumShiftTicks":maximum.to_string(),"sourceClocks":"unchanged"}));
+        }
+    }
+    Ok(receipts)
+}
+
 pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let intent: LinkIntent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     let clips = unique(intent.clips)?;
