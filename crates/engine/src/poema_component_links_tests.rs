@@ -686,3 +686,86 @@ fn keyboard_and_explicit_agent_moves_share_sync_but_only_people_add_protection()
         }
     }
 }
+
+#[test]
+fn ordinary_source_edits_keep_legacys_ruled_sign_parked_sound_and_one_undo() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for family in ["picture_slip", "picture_head", "picture_ripple_head", "picture_tail", "sound_slip", "sound_head", "sound_tail"] {
+            for frames in [-1, 1] {
+                for agent in [false, true] {
+                    let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                    let v = video[4];
+                    let a = audio[4];
+                    let mut p = (*s.project).clone();
+                    let q = p.sequence_mut(seq).unwrap();
+                    q.find_item_mut(v).unwrap().1.start = rate.tick_of(16 * nominal);
+                    q.find_item_mut(v).unwrap().1.source_in = rate.tick_of(2 * nominal);
+                    q.find_item_mut(a).unwrap().1.start = rate.tick_of(16 * nominal + 9);
+                    q.find_item_mut(a).unwrap().1.source_in = rate.tick_of(2 * nominal + 3);
+                    q.find_item_mut(a).unwrap().1.duration -= rate.tick_of(3);
+                    for track in &mut q.audio_tracks {
+                        track.sync_lock = false;
+                    }
+                    s.project = Arc::new(p);
+                    let initial = rate.tick_of(6);
+                    s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":"source_policy","syncOffsets":{a.0.to_string():initial.0.to_string()},"provenance":{"fixture":"ruled source sign"}})).unwrap();
+                    s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    let sound = family.starts_with("sound");
+                    let clip = if sound { a } else { v };
+                    let command = if family.ends_with("slip") { "timeline.slip" } else { "timeline.trim" };
+                    let params = if command == "timeline.slip" {
+                        json!({"clip":clip.0,"deltaFrames":frames})
+                    } else {
+                        json!({"clip":clip.0,"edge":if family.ends_with("tail") {"out"} else {"in"},"mode":if family=="picture_ripple_head" {"ripple"} else {"regular"},"deltaFrames":frames,"linked":false})
+                    };
+                    if agent {
+                        let token = s.execute("agent.snapshot", json!({})).unwrap()["token"].clone();
+                        let operation = json!({"command":command,"params":params});
+                        if command == "timeline.slip" {
+                            assert!(
+                                s.execute("agent.preview", json!({"token":token,"operations":[operation]}))
+                                    .unwrap_err()
+                                    .to_string()
+                                    .contains("audited, in-memory edit operations")
+                            );
+                            assert_eq!(s.project, before);
+                            assert_eq!(s.history.undo.len(), depth);
+                            continue;
+                        }
+                        let preview = s.execute("agent.preview", json!({"token":token,"operations":[operation]})).unwrap();
+                        assert_eq!(s.project, before);
+                        s.execute("agent.commitPreview", json!({"token":token,"preview":preview["preview"]})).unwrap();
+                    } else {
+                        s.execute(command, params).unwrap();
+                    }
+                    let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+                    let group = links.groups.iter().find(|g| g.id == "source_policy").unwrap();
+                    let next = group.sync_offsets[&a.0.to_string()].parse::<i64>().unwrap();
+                    let creates_drift = !sound && !family.ends_with("tail");
+                    let expected = if creates_drift {
+                        // Legacy stores six decimals, not a second badge sign.
+                        let seconds = (initial.0 - rate.tick_of(frames).0) as f64 / 254016000000.0;
+                        (seconds * 1_000_000.0).round() as i64 * 254016
+                    } else {
+                        initial.0
+                    };
+                    assert_eq!(next, expected, "{family} {frames} agent={agent}");
+                    let q = s.project.sequence(seq).unwrap();
+                    let picture = q.find_item(v).unwrap().1;
+                    let bed = q.find_item(a).unwrap().1;
+                    assert_eq!(bed.start.0, picture.start.0 + group.offsets[&a.0.to_string()].parse::<i64>().unwrap() + next);
+                    if !sound {
+                        assert_eq!(bed.start, before.sequence(seq).unwrap().find_item(a).unwrap().1.start);
+                    }
+                    assert_eq!(group.provenance, json!({"fixture":"ruled source sign"}));
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.execute("edit.undo", json!({})).unwrap();
+                    assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+                }
+            }
+        }
+    }
+}

@@ -94,9 +94,11 @@ fn saved_precision(tick: i128) -> Result<String> {
     }
     Ok(value.to_string())
 }
-/// Record relative position changes before another component command can carry
-/// from this intent. Both authors use the same native law; this metadata lives
-/// inside the gesture's existing clone-and-check and Undo transaction.
+/// Keep Legacy's ruled sync sign and the actual native placement together.
+/// Picture-only source/head changes subtract their programme delta from sync;
+/// sound-only source changes keep sync. The baseline compensates without moving
+/// either clip. Record-only moves retain the relative-position law. Both authors
+/// use this inside the gesture's existing clone-and-check and Undo transaction.
 pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId) -> Result<()> {
     let Some(old) = ComponentLinks::read(before, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
     let Some(mut links) = ComponentLinks::read(p, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
@@ -109,13 +111,18 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
             .filter_map(|id| link_address(id).ok())
             .filter_map(|id| q.find_item(ClipId(id)))
             .find(|(track, _)| q.track(*track).is_some_and(|t| t.kind == TrackKind::Video))
-            .map(|(_, c)| c.start)
+            .map(|(_, c)| (c.start, c.source_in, c.speed, c.item))
     };
     let old_groups: BTreeMap<_, _> = old.groups.iter().map(|g| (g.native.clone(), g)).collect();
     let mut changed = false;
     for group in &mut links.groups {
         let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
         let (Some(old_picture), Some(new_picture)) = (picture(old_q, prior), picture(q, group)) else { continue };
+        let (old_start, old_source, old_speed, old_item) = old_picture;
+        let (new_start, new_source, new_speed, new_item) = new_picture;
+        // Replacements and retimes have their own source registration. Do not
+        // interpret a different media item/rate as a slip of this source.
+        let picture_head = old_item == new_item && old_speed == new_speed && old_source != new_source;
         for member in &group.members {
             let id = ClipId(link_address(member).map_err(crate::EngineError::Other)?);
             let (track, after) = q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing"))?;
@@ -123,16 +130,41 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 continue;
             }
             let (_, earlier) = old_q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing before edit"))?;
-            let delta = (i128::from(after.start.0) - i128::from(new_picture.0)) - (i128::from(earlier.start.0) - i128::from(old_picture.0));
-            if delta == 0 {
+            let sound_head = earlier.item == after.item && earlier.speed == after.speed && earlier.source_in != after.source_in;
+            let delta = (i128::from(after.start.0) - i128::from(new_start.0)) - (i128::from(earlier.start.0) - i128::from(old_start.0));
+            if delta == 0 && !picture_head && !sound_head {
                 continue;
             }
             let sync = link_tick(&prior.sync_offsets[member]).map_err(crate::EngineError::Other)?;
-            let next = i64::try_from(i128::from(sync.0) + delta)
-                .ok()
-                .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
-                .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
-            group.sync_offsets.insert(member.clone(), next.to_string());
+            let next = if picture_head && !sound_head {
+                let source_delta = i128::from(new_source.0) - i128::from(old_source.0);
+                let programme_delta = source_delta as f64 / old_speed;
+                if !programme_delta.is_finite() || programme_delta.abs() > Tick::MAX.0 as f64 {
+                    return Err(bad(CMD, "Linked clip timing exceeds the supported range."));
+                }
+                // Match the existing six-decimal Legacy sync field, including
+                // its negative picture-slip sign. This never snaps source or
+                // record clocks; the exact baseline below holds their sum.
+                saved_precision(i128::from(sync.0) - programme_delta.round() as i128)?
+            } else if sound_head {
+                sync.0.to_string()
+            } else {
+                let next = i64::try_from(i128::from(sync.0) + delta)
+                    .ok()
+                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
+                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
+                next.to_string()
+            };
+            if (picture_head || sound_head) && (delta != 0 || next != prior.sync_offsets[member]) {
+                let next_sync = link_tick(&next).map_err(crate::EngineError::Other)?;
+                let offset = i128::from(after.start.0) - i128::from(new_start.0) - i128::from(next_sync.0);
+                let offset = i64::try_from(offset)
+                    .ok()
+                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
+                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
+                group.offsets.insert(member.clone(), offset.to_string());
+            }
+            group.sync_offsets.insert(member.clone(), next);
             changed = true;
         }
     }
