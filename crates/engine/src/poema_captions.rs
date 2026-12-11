@@ -93,6 +93,67 @@ pub(crate) fn ripple_foreign(project: &Project, sequence: ItemId, q: &mut Sequen
     }
     Ok(())
 }
+/// Clip deletion already owns caption extraction. Carry only the evidence clock
+/// and surviving identities with that native result; never change cue words,
+/// styles or foreign tracks. An unproved prior namespace stays unproved without
+/// preventing the person's edit.
+pub(crate) fn reconcile_deletion(project: &mut Project, before: &Project, sequence: ItemId) -> Result<()> {
+    let Some(raw) = before.item(sequence).and_then(|item| item.metadata.get(KEY)) else { return Ok(()) };
+    if raw.len() > 256 * 1024 {
+        return Ok(());
+    }
+    let Ok(mut state) = serde_json::from_str::<State>(raw) else { return Ok(()) };
+    if state.schema != 1 || state.origin.as_deref().is_some_and(|s| s != "poema-caption-v1") || state.tracks.len() > 8 {
+        return Ok(());
+    }
+    let prior = before.sequence(sequence).ok_or(EngineError::NoSequence)?;
+    let current = project.sequence(sequence).ok_or(EngineError::NoSequence)?;
+    let mut changed = false;
+    for (id, aliases) in &mut state.tracks {
+        let Ok(number) = id.parse::<u64>() else { continue };
+        if number.to_string() != *id {
+            continue;
+        }
+        let (Some(old), Some(now)) = (prior.caption_track(TrackId(number)), current.caption_track(TrackId(number))) else { continue };
+        let old_by_id: BTreeMap<_, _> = old.captions.iter().map(|cue| (cue.id, cue)).collect();
+        if old.captions.len() > 2048
+            || aliases.len() != old.captions.len()
+            || old.captions.iter().any(|cue| {
+                aliases.get(&cue.id.0.to_string()).is_none_or(|a| a.basis_start != cue.start.0.to_string() || a.basis_end != cue.end().0.to_string())
+            })
+            || now.captions.iter().any(|cue| {
+                old_by_id.get(&cue.id).is_none_or(|old| {
+                    let mut expected = (**old).clone();
+                    expected.start = cue.start;
+                    expected.duration = cue.duration;
+                    expected != *cue
+                })
+            })
+        {
+            continue;
+        }
+        let surviving: BTreeSet<_> = now.captions.iter().map(|cue| cue.id.0.to_string()).collect();
+        let mut next = aliases.clone();
+        next.retain(|id, _| surviving.contains(id));
+        for cue in &now.captions {
+            if let Some(alias) = next.get_mut(&cue.id.0.to_string()) {
+                alias.basis_start = cue.start.0.to_string();
+                alias.basis_end = cue.end().0.to_string();
+            }
+        }
+        if next != *aliases {
+            *aliases = next;
+            changed = true;
+        }
+    }
+    if changed {
+        let Ok(raw) = serde_json::to_string(&state) else { return Ok(()) };
+        if raw.len() <= 256 * 1024 {
+            project.item_mut(sequence).ok_or(EngineError::NoSequence)?.metadata.insert(KEY.into(), raw);
+        }
+    }
+    Ok(())
+}
 pub(crate) fn import(s: &mut Session, params: &Value) -> Result<Value> {
     write(s, params, false)
 }
@@ -525,5 +586,133 @@ mod tests {
             assert_eq!(s.history.undo.len(), depth);
             assert!(events.try_recv().is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod deletion_tests {
+    use super::*;
+    use filmcraft_project::{ProgramExtentPolicy, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
+    use std::sync::Arc;
+
+    fn fixture(rate: FrameRate, nominal: i64) -> (Session, ItemId, Vec<ClipId>, TrackId, TrackId) {
+        let mut session = Session::default();
+        session.prefs.media_analysis.auto_transcribe = false;
+        let (mut project, _) = crate::demo::demo_project(&session.media);
+        let source = project.items.values().find(|item| item.name == "Bars and Tone").unwrap().id;
+        let sequence =
+            project.new_sequence("Own caption deletion", SequenceSettings { frame_rate: rate, width: 96, height: 64, ..Default::default() }, 1, 0, None);
+        project.sequence_mut(sequence).unwrap().program_extent = Some(ProgramExtentPolicy::Poema);
+        let mut clips = vec![];
+        for i in 0..3 {
+            let span = rate.tick_of(6 * nominal);
+            let mut item = project.make_track_item(source, TrackKind::Video, Tick(span.0 * i), TimeRange::new(Tick::ZERO, span), rate).unwrap();
+            // This clock/evidence fixture needs no automatic-motion NaN sentinels.
+            item.effects.clear();
+            clips.push(item.id);
+            project.sequence_mut(sequence).unwrap().video_tracks[0].items.push(item);
+        }
+        session.project = Arc::new(project);
+        session.state.active_sequence = Some(sequence);
+        session.state.open_sequences = vec![sequence];
+        let own = TrackId(session.execute("captions.newTrack", json!({"name":"Poema captions"})).unwrap()["track"].as_u64().unwrap());
+        session.execute("poema.importCaptions", json!({"tracks":[{"track":own.0,"cues":[]}]})).unwrap();
+        let cues: Vec<_> = [1,7,13].into_iter().map(|seconds| {
+            let start=rate.tick_of(seconds*nominal);let end=start+rate.tick_of(nominal);
+            json!({"start":start.0.to_string(),"end":end.0.to_string(),"text":format!("Own words {seconds}"),"fields":["start","end","text","asset","conf"],"props":{"asset":"own-source","conf":0.9}})
+        }).collect();
+        session.execute("poema.replaceCaptions", json!({"tracks":[{"track":own.0,"cues":cues}]})).unwrap();
+        let cue = session.project.sequence(sequence).unwrap().caption_track(own).unwrap().captions[1].id;
+        session.execute("captions.setText", json!({"caption":cue.0,"text":"The person's own corrected words"})).unwrap();
+        session.execute("captions.setStyle", json!({"track":own.0,"size":55})).unwrap();
+        let guest = TrackId(session.execute("captions.newTrack", json!({"name":"Own guest translation","language":"fr"})).unwrap()["track"].as_u64().unwrap());
+        session.execute("captions.add", json!({"track":guest.0,"time":rate.tick_of(8*nominal).0,"durationSeconds":0.25,"text":"Guest's own words"})).unwrap();
+        (session, sequence, clips, own, guest)
+    }
+    #[test]
+    fn caption_evidence_follows_person_deletion_with_words_guest_undo_and_reopen() {
+        for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
+            let rate = FrameRate::new(num, den);
+            for command in ["timeline.delete", "edit.rippleDelete"] {
+                let (mut session, sequence, clips, own, guest) = fixture(rate, nominal);
+                let before = session.project.clone();
+                let depth = session.history.undo.len();
+                let raw = &before.item(sequence).unwrap().metadata[KEY];
+                let state: State = serde_json::from_str(raw).unwrap();
+                let request = if command == "timeline.delete" { json!({"clips":[clips[0].0],"ripple":true}) } else { json!({"clip":clips[0].0}) };
+                session.execute(command, request).unwrap();
+                let after = session.project.clone();
+                let q = after.sequence(sequence).unwrap();
+                let next: State = serde_json::from_str(&after.item(sequence).unwrap().metadata[KEY]).unwrap();
+                assert_eq!(next.origin, state.origin);
+                assert_eq!(q.caption_track(own).unwrap().style, before.sequence(sequence).unwrap().caption_track(own).unwrap().style);
+                let prior = &before.sequence(sequence).unwrap().caption_track(own).unwrap().captions;
+                let now = &q.caption_track(own).unwrap().captions;
+                assert_eq!(now.len(), 2);
+                assert_eq!(next.tracks[&own.0.to_string()].len(), 2);
+                for (cue, old) in now.iter().zip(&prior[1..]) {
+                    let mut expected = old.clone();
+                    expected.start -= rate.tick_of(6 * nominal);
+                    assert_eq!(*cue, expected);
+                    let a = &next.tracks[&own.0.to_string()][&cue.id.0.to_string()];
+                    let old = &state.tracks[&own.0.to_string()][&cue.id.0.to_string()];
+                    assert_eq!(a.basis_start, cue.start.0.to_string());
+                    assert_eq!(a.basis_end, cue.end().0.to_string());
+                    assert_eq!(a.basis_text, old.basis_text);
+                    assert_eq!(a.fields, old.fields);
+                    assert_eq!(a.props, old.props);
+                }
+                assert_eq!(now[0].text, "The person's own corrected words");
+                assert_ne!(next.tracks[&own.0.to_string()][&now[0].id.0.to_string()].basis_text, now[0].text);
+                let mut guest_expected = before.sequence(sequence).unwrap().caption_track(guest).unwrap().clone();
+                guest_expected.captions[0].start -= rate.tick_of(6 * nominal);
+                assert_eq!(*q.caption_track(guest).unwrap(), guest_expected);
+                assert!(!next.tracks.contains_key(&guest.0.to_string()));
+                assert_eq!(session.history.undo.len(), depth + 1);
+                let bytes = filmcraft_format::try_encode_with_history(&after, None, None, false).unwrap();
+                assert_eq!(serde_json::to_vec(&filmcraft_format::decode(&bytes).unwrap().project).unwrap(), serde_json::to_vec(&*after).unwrap());
+                session.execute("edit.undo", json!({})).unwrap();
+                assert_eq!(serde_json::to_vec(&*session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+                session.execute("edit.redo", json!({})).unwrap();
+                assert_eq!(serde_json::to_vec(&*session.project).unwrap(), serde_json::to_vec(&*after).unwrap());
+            }
+        }
+    }
+    #[test]
+    fn deletion_does_not_bless_stale_evidence_or_prevent_the_persons_edit() {
+        let (mut session, sequence, clips, own, _) = fixture(FrameRate::new(24, 1), 24);
+        session
+            .edit("Own stale evidence control", |p, _| {
+                let raw = &p.item(sequence).unwrap().metadata[KEY];
+                let mut state: State = serde_json::from_str(raw).unwrap();
+                state.tracks.get_mut(&own.0.to_string()).unwrap().values_mut().next().unwrap().basis_start = TICKS_PER_SECOND.to_string() + "0";
+                p.item_mut(sequence).unwrap().metadata.insert(KEY.into(), serde_json::to_string(&state).unwrap());
+                Ok(())
+            })
+            .unwrap();
+        let before = session.project.clone();
+        let raw = before.item(sequence).unwrap().metadata[KEY].clone();
+        session.execute("edit.rippleDelete", json!({"clip":clips[0].0})).unwrap();
+        assert_eq!(session.project.item(sequence).unwrap().metadata[KEY], raw);
+        assert_eq!(session.project.sequence(sequence).unwrap().video_tracks[0].items.len(), 2);
+        session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_vec(&*session.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+    }
+    #[test]
+    fn ordinary_caption_delete_keeps_the_existing_native_law_without_evidence() {
+        let (mut session, sequence, clips, _, _) = fixture(FrameRate::new(24, 1), 24);
+        session
+            .edit("Own ordinary project control", |p, _| {
+                p.item_mut(sequence).unwrap().metadata.remove(KEY);
+                Ok(())
+            })
+            .unwrap();
+        let before = session.project.clone();
+        let mut expected = before.sequence(sequence).unwrap().clone();
+        filmcraft_edit::ripple_delete_items(&mut expected, &[clips[0]]).unwrap();
+        session.execute("edit.rippleDelete", json!({"clip":clips[0].0})).unwrap();
+        assert_eq!(*session.project.sequence(sequence).unwrap(), expected);
+        assert!(!session.project.item(sequence).unwrap().metadata.contains_key(KEY));
     }
 }
