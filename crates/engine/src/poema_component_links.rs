@@ -123,6 +123,17 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
         // Replacements and retimes have their own source registration. Do not
         // interpret a different media item/rate as a slip of this source.
         let picture_head = old_item == new_item && old_speed == new_speed && old_source != new_source;
+        // A linked roll can trim the edge sound while interior sound pieces
+        // stay put. They keep their sync too; their baseline follows the head.
+        let coupled_head = picture_head
+            && group.members.iter().any(|member| {
+                let Ok(id) = link_address(member) else { return false };
+                let (Some((track, after)), Some((_, earlier))) = (q.find_item(ClipId(id)), old_q.find_item(ClipId(id))) else { return false };
+                q.track(track).is_some_and(|t| t.kind == TrackKind::Audio)
+                    && earlier.item == after.item
+                    && earlier.speed == after.speed
+                    && earlier.source_in != after.source_in
+            });
         for member in &group.members {
             let id = ClipId(link_address(member).map_err(crate::EngineError::Other)?);
             let (track, after) = q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing"))?;
@@ -136,7 +147,7 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 continue;
             }
             let sync = link_tick(&prior.sync_offsets[member]).map_err(crate::EngineError::Other)?;
-            let next = if picture_head && !sound_head {
+            let next = if picture_head && !coupled_head {
                 let source_delta = i128::from(new_source.0) - i128::from(old_source.0);
                 let programme_delta = source_delta as f64 / old_speed;
                 if !programme_delta.is_finite() || programme_delta.abs() > Tick::MAX.0 as f64 {
@@ -146,7 +157,7 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 // its negative picture-slip sign. This never snaps source or
                 // record clocks; the exact baseline below holds their sum.
                 saved_precision(i128::from(sync.0) - programme_delta.round() as i128)?
-            } else if sound_head {
+            } else if picture_head || sound_head {
                 sync.0.to_string()
             } else {
                 let next = i64::try_from(i128::from(sync.0) + delta)

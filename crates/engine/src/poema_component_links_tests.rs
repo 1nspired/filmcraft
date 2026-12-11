@@ -769,3 +769,43 @@ fn ordinary_source_edits_keep_legacys_ruled_sign_parked_sound_and_one_undo() {
         }
     }
 }
+
+#[test]
+fn coupled_roll_keeps_interior_sound_sync_and_carries_its_baseline_with_the_picture_head() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for frames in [-1, 1] {
+            let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+            let mut p = (*s.project).clone();
+            let extra = ClipId(p.alloc_id());
+            let q = p.sequence_mut(seq).unwrap();
+            for id in [video[3], video[4], audio[3], audio[4]] {
+                q.find_item_mut(id).unwrap().1.source_in = rate.tick_of(2 * nominal);
+            }
+            let mut interior = q.find_item(audio[4]).unwrap().1.clone();
+            interior.id = extra;
+            interior.start = rate.tick_of(9 * nominal);
+            interior.source_in = rate.tick_of(3 * nominal);
+            interior.duration = rate.tick_of(nominal);
+            interior.link = None;
+            interior.identity.as_mut().unwrap().id = "interior_sound".into();
+            q.find_item_mut(audio[4]).unwrap().1.duration = rate.tick_of(nominal);
+            q.audio_tracks[0].items.push(interior);
+            s.project = Arc::new(p);
+            s.execute("poema.linkComponents",json!({"clips":[video[4].0,audio[4].0,extra.0],"id":"partitioned","syncOffsets":{audio[4].0.to_string():"0",extra.0.to_string():"0"},"provenance":{"fixture":"coupled roll interior"}})).unwrap();
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            s.execute("timeline.roll", json!({"left":video[3].0,"right":video[4].0,"deltaFrames":frames})).unwrap();
+            let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+            let g = links.groups.iter().find(|g| g.id == "partitioned").unwrap();
+            assert_eq!(g.sync_offsets[&audio[4].0.to_string()], "0");
+            assert_eq!(g.sync_offsets[&extra.0.to_string()], "0");
+            assert_eq!(g.offsets[&extra.0.to_string()], (rate.tick_of(nominal) - rate.tick_of(frames)).0.to_string());
+            assert_eq!(s.project.sequence(seq).unwrap().find_item(extra).unwrap().1.start, rate.tick_of(9 * nominal));
+            assert_eq!(s.project.sequence(seq).unwrap().find_item(extra).unwrap().1.source_in, rate.tick_of(3 * nominal));
+            assert_eq!(s.history.undo.len(), depth + 1);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project, before);
+        }
+    }
+}
