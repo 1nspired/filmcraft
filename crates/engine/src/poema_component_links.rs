@@ -162,10 +162,16 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                     .ok()
                     .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
                     .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
-                group.offsets.insert(member.clone(), offset.to_string());
+                let offset = offset.to_string();
+                if group.offsets[member] != offset {
+                    group.offsets.insert(member.clone(), offset);
+                    changed = true;
+                }
             }
-            group.sync_offsets.insert(member.clone(), next);
-            changed = true;
+            if group.sync_offsets[member] != next {
+                group.sync_offsets.insert(member.clone(), next);
+                changed = true;
+            }
         }
     }
     if changed {
