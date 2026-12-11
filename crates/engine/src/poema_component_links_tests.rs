@@ -587,3 +587,49 @@ fn old_position_repair_keeps_existing_zero_clamp_and_microsecond_settlement_inte
         }
     }
 }
+
+#[test]
+fn keyboard_nudges_record_the_same_sync_and_only_human_nudges_protect_the_direct_clip() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for audio_only in [false, true] {
+            for agent in [false, true] {
+                for (command, frames) in [("timeline.nudgeLeft", -1), ("timeline.nudgeRight", 1), ("timeline.nudgeLeft5", -5), ("timeline.nudgeRight5", 5)] {
+                    let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                    let v = video[4];
+                    let a = audio[4];
+                    let mut p = (*s.project).clone();
+                    p.sequence_mut(seq).unwrap().find_item_mut(v).unwrap().1.start = rate.tick_of(16 * nominal);
+                    p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start = rate.tick_of(16 * nominal);
+                    s.project = Arc::new(p);
+                    let clip = if audio_only { a } else { v };
+                    s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
+                    s.execute("timeline.select", json!({"clips":[clip.0]})).unwrap();
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    if agent {
+                        let token = s.execute("agent.snapshot", json!({})).unwrap()["token"].clone();
+                        let preview = s.execute("agent.preview", json!({"token":token,"operations":[{"command":command,"params":{}}]})).unwrap();
+                        assert!(Arc::ptr_eq(&s.project, &before));
+                        s.execute("agent.commitPreview", json!({"token":token,"preview":preview["preview"]})).unwrap();
+                    } else {
+                        s.execute(command, json!({})).unwrap();
+                    }
+                    let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+                    let g = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+                    let delta = rate.tick_of(frames);
+                    assert_eq!(g.sync_offsets[&a.0.to_string()], if audio_only { delta } else { -delta }.0.to_string());
+                    let q = s.project.sequence(seq).unwrap();
+                    assert_eq!(q.find_item(clip).unwrap().1.start, before.sequence(seq).unwrap().find_item(clip).unwrap().1.start + delta);
+                    for id in [v, a] {
+                        let identity = q.find_item(id).unwrap().1.identity.as_ref().unwrap();
+                        assert_eq!(identity.protection.as_deref() == Some("human"), !agent && id == clip);
+                    }
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.execute("edit.undo", json!({})).unwrap();
+                    assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+                }
+            }
+        }
+    }
+}

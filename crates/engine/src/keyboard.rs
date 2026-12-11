@@ -229,7 +229,14 @@ fn nudge_time(s: &mut Session, frames: i64) -> Result<Value> {
         return Ok(json!({"delta": 0}));
     }
     let moves: Vec<(ClipId, TrackId, Tick)> = items.into_iter().map(|(c, t, st)| (c, t, st + d)).collect();
-    s.edit_sequence("Nudge", |q, ctx, _| Ok(edit::move_items(q, &moves, false, ctx)?))?;
+    let human = !s.agent_bridge.staging;
+    s.edit_sequence("Nudge", |q, ctx, _| {
+        let direct: Vec<_> = moves.iter().map(|m| m.0).collect();
+        let protection = crate::poema_human_trim::capture_gesture(q, &direct, human);
+        let result = edit::move_items(q, &moves, false, ctx)?;
+        crate::poema_human_trim::protect_gesture(q, protection);
+        Ok(result)
+    })?;
     Ok(json!({"delta": d.0}))
 }
 
@@ -264,7 +271,14 @@ fn nudge_track(s: &mut Session, up: bool) -> Result<Value> {
         let why = if blocked > 0 { "no track to move to" } else { "no clips selected" };
         return Err(EngineError::Other(why.into()));
     }
-    s.edit_sequence("Nudge", |q, ctx, _| Ok(edit::move_items(q, &moves, false, ctx)?))?;
+    let human = !s.agent_bridge.staging;
+    s.edit_sequence("Nudge", |q, ctx, _| {
+        let direct: Vec<_> = moves.iter().map(|m| m.0).collect();
+        let protection = crate::poema_human_trim::capture_gesture(q, &direct, human);
+        let result = edit::move_items(q, &moves, false, ctx)?;
+        crate::poema_human_trim::protect_gesture(q, protection);
+        Ok(result)
+    })?;
     Ok(json!({"moved": moves.len()}))
 }
 
