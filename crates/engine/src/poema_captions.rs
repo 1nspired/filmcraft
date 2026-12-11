@@ -656,6 +656,9 @@ mod deletion_tests {
     #[test]
     fn caption_picture_basis_is_saved_until_cues_are_replaced() {
         let (mut session, sequence, clips, own, _) = fixture(FrameRate::new(24, 1), 24);
+        let mut empty = session.project.sequence(sequence).unwrap().clone();
+        empty.video_tracks.clear();
+        assert_eq!(picture_basis(&empty), "eb7b7801b674c1605ea54b59c564730769d2f4be6536b51a3adee05fcb86f232");
         let basis = session.project.item(sequence).unwrap().metadata[PICTURE_KEY].clone();
         assert_eq!(basis, picture_basis(session.project.sequence(sequence).unwrap()));
         session.execute("timeline.delete", json!({"clips":[clips[0].0],"ripple":false})).unwrap();
@@ -681,6 +684,8 @@ mod deletion_tests {
                 let request = if command == "timeline.delete" { json!({"clips":[clips[0].0],"ripple":true}) } else { json!({"clip":clips[0].0}) };
                 session.execute(command, request).unwrap();
                 let after = session.project.clone();
+                assert_eq!(after.item(sequence).unwrap().metadata[PICTURE_KEY], basis);
+                assert_ne!(picture_basis(after.sequence(sequence).unwrap()), basis);
                 let q = after.sequence(sequence).unwrap();
                 let next: State = serde_json::from_str(&after.item(sequence).unwrap().metadata[KEY]).unwrap();
                 assert_eq!(next.origin, state.origin);
