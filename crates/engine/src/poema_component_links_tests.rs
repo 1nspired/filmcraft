@@ -39,6 +39,8 @@ fn delete_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (Session, fi
     for i in 0..5 {
         for kind in [TrackKind::Video, TrackKind::Audio] {
             let mut c = p.make_track_item(source, kind, rate.tick_of(i * 2 * nominal), TimeRange::new(Tick::ZERO, rate.tick_of(2 * nominal)), rate).unwrap();
+            // Pure geometry fixture: omit unresolved automatic motion NaNs.
+            c.effects.clear();
             c.identity = Some(Box::new(ClipIdentity {
                 id: format!("delete_{}", c.id.0),
                 parent: None,
