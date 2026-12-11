@@ -353,3 +353,94 @@ fn archived_only_component_links_are_essential_and_validate_before_read_or_write
         json!("{bad");
     assert!(filmcraft_format::decode(&serde_json::to_vec(&bad).unwrap()).is_err());
 }
+
+#[test]
+fn ordinary_single_side_moves_record_sync_intent_in_the_same_undo_at_three_rates() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for (offset_frames, sync_frames) in [(0, 0), (3, 0), (3, -3)] {
+            for audio_only in [false, true] {
+                for delta_frames in [-12, -1, 1, 12] {
+                    let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                    let mut project = (*s.project).clone();
+                    let q = project.sequence_mut(seq).unwrap();
+                    for (index, (v, a)) in video.iter().zip(&audio).enumerate() {
+                        let start = rate.tick_of(index as i64 * 4 * nominal);
+                        q.find_item_mut(*v).unwrap().1.start = start;
+                        q.find_item_mut(*a).unwrap().1.start = start;
+                    }
+                    let v = video[2];
+                    let a = audio[2];
+                    let baseline = rate.tick_of(offset_frames);
+                    let initial = rate.tick_of(sync_frames);
+                    q.find_item_mut(a).unwrap().1.start += baseline + initial;
+                    s.project = Arc::new(project);
+                    s.execute("poema.linkComponents",json!({"clips":[v.0,a.0],"id":format!("link_{}",v.0),"syncOffsets":{a.0.to_string():initial.0.to_string()},"provenance":{"fixture":"position sync"}})).unwrap();
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    let old = ComponentLinks::read(&before, seq).unwrap().unwrap();
+                    let group = old.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+                    assert_eq!(group.offsets[&a.0.to_string()], baseline.0.to_string());
+                    let clip = if audio_only { a } else { v };
+                    let (track, item) = before.sequence(seq).unwrap().find_item(clip).unwrap();
+                    let delta = rate.tick_of(delta_frames);
+                    s.execute(
+                        "timeline.move",
+                        json!({"moves":[{"clip":clip.0,"track":track.0,"time":(item.start+delta).0}],"insert":false,"copy":false,"linked":false}),
+                    )
+                    .unwrap();
+                    let after = s.project.clone();
+                    let next = ComponentLinks::read(&after, seq).unwrap().unwrap();
+                    let actual = next.groups.iter().find(|g| g.id == group.id).unwrap();
+                    assert_eq!(actual.offsets, group.offsets);
+                    assert_eq!(actual.provenance, group.provenance);
+                    assert_eq!(actual.members, group.members);
+                    let signed = if audio_only { delta } else { -delta };
+                    assert_eq!(actual.sync_offsets[&a.0.to_string()], (initial + signed).0.to_string());
+                    let q = after.sequence(seq).unwrap();
+                    let (_, picture) = q.find_item(v).unwrap();
+                    let (_, sound) = q.find_item(a).unwrap();
+                    assert_eq!(sound.start, picture.start + baseline + initial + signed);
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.execute("edit.undo", json!({})).unwrap();
+                    assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+                    s.execute("edit.redo", json!({})).unwrap();
+                    assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*after).unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_a_whole_linked_pair_keeps_original_sync_and_ordinary_projects_keep_no_intent() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for ordinary in [false, true] {
+            let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+            let v = video[4];
+            let a = audio[4];
+            let mut p = (*s.project).clone();
+            let q = p.sequence_mut(seq).unwrap();
+            q.find_item_mut(v).unwrap().1.start = rate.tick_of(16 * nominal);
+            q.find_item_mut(a).unwrap().1.start = rate.tick_of(16 * nominal);
+            if ordinary {
+                p.item_mut(seq).unwrap().metadata.remove(COMPONENT_LINKS_KEY);
+            }
+            s.project = Arc::new(p);
+            let before = s.project.clone();
+            let (track, item) = before.sequence(seq).unwrap().find_item(v).unwrap();
+            s.execute(
+                "timeline.move",
+                json!({"moves":[{"clip":v.0,"track":track.0,"time":(item.start+rate.tick_of(1)).0}],"insert":false,"copy":false,"linked":true}),
+            )
+            .unwrap();
+            let after = s.project.sequence(seq).unwrap();
+            assert_eq!(after.find_item(v).unwrap().1.start - before.sequence(seq).unwrap().find_item(v).unwrap().1.start, rate.tick_of(1));
+            assert_eq!(after.find_item(a).unwrap().1.start - before.sequence(seq).unwrap().find_item(a).unwrap().1.start, rate.tick_of(1));
+            assert_eq!(s.project.item(seq).unwrap().metadata.get(COMPONENT_LINKS_KEY), before.item(seq).unwrap().metadata.get(COMPONENT_LINKS_KEY));
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
+        }
+    }
+}

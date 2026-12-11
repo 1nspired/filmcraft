@@ -1319,6 +1319,7 @@ impl Session {
                 crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
                 crate::poema_captions::reconcile_deletion(p, &previous_project, seq_id)?;
             }
+            crate::poema_component_links::reconcile_positions(p, &previous_project, seq_id)?;
             crate::poema_track_curve::reconcile_human(p, &previous_project, seq_id, human)?;
             crate::poema_replace::reconcile_human(p, &previous_project, seq_id, human)?;
             p.next_id = next;
