@@ -589,7 +589,7 @@ fn old_position_repair_keeps_existing_zero_clamp_and_microsecond_settlement_inte
 }
 
 #[test]
-fn keyboard_nudges_record_the_same_sync_and_only_human_nudges_protect_the_direct_clip() {
+fn keyboard_and_explicit_agent_moves_share_sync_but_only_people_add_protection() {
     use filmcraft_time::FrameRate;
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
         for audio_only in [false, true] {
@@ -609,7 +609,13 @@ fn keyboard_nudges_record_the_same_sync_and_only_human_nudges_protect_the_direct
                     let depth = s.history.undo.len();
                     if agent {
                         let token = s.execute("agent.snapshot", json!({})).unwrap()["token"].clone();
-                        let preview = s.execute("agent.preview", json!({"token":token,"operations":[{"command":command,"params":{}}]})).unwrap();
+                        let error = s.execute("agent.preview", json!({"token":token,"operations":[{"command":command,"params":{}}]})).unwrap_err();
+                        assert!(error.to_string().contains("audited, in-memory edit operations"));
+                        assert!(Arc::ptr_eq(&s.project, &before));
+                        assert_eq!(s.history.undo.len(), depth);
+                        let (track, item) = before.sequence(seq).unwrap().find_item(clip).unwrap();
+                        let params = json!({"moves":[{"clip":clip.0,"track":track.0,"time":(item.start+rate.tick_of(frames)).0}],"insert":false,"linked":false,"copy":false});
+                        let preview = s.execute("agent.preview", json!({"token":token,"operations":[{"command":"timeline.move","params":params}]})).unwrap();
                         assert!(Arc::ptr_eq(&s.project, &before));
                         s.execute("agent.commitPreview", json!({"token":token,"preview":preview["preview"]})).unwrap();
                     } else {
