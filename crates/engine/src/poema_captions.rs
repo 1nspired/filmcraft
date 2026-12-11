@@ -8,6 +8,27 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const CMD: &str = "poema.importCaptions";
 pub(crate) const KEY: &str = "poema.captionItems.v1";
+const PICTURE_KEY: &str = "poema.captionPicture.v1";
+// Export can distinguish saved cues from cues left behind by a picture edit.
+// IDs of clip instances are deliberately absent: copying a cut keeps its basis.
+fn picture_basis(q: &Sequence) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"poema.captionPicture.v1\0");
+    hash.update(q.settings.frame_rate.num.to_le_bytes());
+    hash.update(q.settings.frame_rate.den.to_le_bytes());
+    let clips = q.video_tracks.first().map(|t| t.items.as_slice()).unwrap_or_default();
+    hash.update((clips.len() as u64).to_le_bytes());
+    for c in clips {
+        hash.update(c.item.0.to_le_bytes());
+        for value in [c.start.0, c.duration.0, c.source_in.0, c.source_end_offset.0] {
+            hash.update(value.to_le_bytes());
+        }
+        hash.update(c.speed.to_le_bytes());
+        hash.update([u8::from(c.enabled)]);
+    }
+    format!("{:x}", hash.finalize())
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cue {
@@ -274,6 +295,8 @@ fn write(s: &mut Session, params: &Value, replace: bool) -> Result<Value> {
             return Err(bad(CMD, "caption evidence exceeds 256 KiB"));
         }
         p.item_mut(seq).ok_or(EngineError::NoSequence)?.metadata.insert(KEY.into(), raw);
+        let basis = picture_basis(p.sequence(seq).ok_or(EngineError::NoSequence)?);
+        p.item_mut(seq).ok_or(EngineError::NoSequence)?.metadata.insert(PICTURE_KEY.into(), basis);
         Ok(json!({"captions":state.tracks}))
     })()?;
     if candidate == *s.project {
@@ -631,6 +654,20 @@ mod deletion_tests {
         (session, sequence, clips, own, guest)
     }
     #[test]
+    fn caption_picture_basis_is_saved_until_cues_are_replaced() {
+        let (mut session, sequence, clips, own, _) = fixture(FrameRate::new(24, 1), 24);
+        let basis = session.project.item(sequence).unwrap().metadata[PICTURE_KEY].clone();
+        assert_eq!(basis, picture_basis(session.project.sequence(sequence).unwrap()));
+        session.execute("timeline.delete", json!({"clips":[clips[0].0],"ripple":false})).unwrap();
+        assert_eq!(session.project.item(sequence).unwrap().metadata[PICTURE_KEY], basis);
+        let changed = picture_basis(session.project.sequence(sequence).unwrap());
+        assert_ne!(changed, basis);
+        session.execute("poema.replaceCaptions", json!({"tracks":[{"track":own.0,"cues":[]}]})).unwrap();
+        assert_eq!(session.project.item(sequence).unwrap().metadata[PICTURE_KEY], changed);
+        session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(session.project.item(sequence).unwrap().metadata[PICTURE_KEY], basis);
+    }
+    #[test]
     fn caption_evidence_follows_person_deletion_with_words_guest_undo_and_reopen() {
         for (num, den, nominal) in [(24, 1, 24), (24000, 1001, 24), (60000, 1001, 60)] {
             let rate = FrameRate::new(num, den);
@@ -638,6 +675,7 @@ mod deletion_tests {
                 let (mut session, sequence, clips, own, guest) = fixture(rate, nominal);
                 let before = session.project.clone();
                 let depth = session.history.undo.len();
+                let basis = before.item(sequence).unwrap().metadata[PICTURE_KEY].clone();
                 let raw = &before.item(sequence).unwrap().metadata[KEY];
                 let state: State = serde_json::from_str(raw).unwrap();
                 let request = if command == "timeline.delete" { json!({"clips":[clips[0].0],"ripple":true}) } else { json!({"clip":clips[0].0}) };
