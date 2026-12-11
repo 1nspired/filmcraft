@@ -24,6 +24,179 @@ fn fixture() -> (Session, u64, u64, u64) {
     s.state.active_sequence = Some(q);
     (s, v, a, new)
 }
+
+fn delete_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (Session, filmcraft_project::ItemId, Vec<ClipId>, Vec<ClipId>) {
+    use filmcraft_project::{ClipIdentity, ProgramExtentPolicy, SequenceSettings, TrackKind};
+    use filmcraft_time::TimeRange;
+    let mut s = Session::default();
+    s.prefs.media_analysis.auto_transcribe = false;
+    let (mut p, _) = crate::demo::demo_project(&s.media);
+    let source = p.items.values().find(|i| i.name == "Bars and Tone").unwrap().id;
+    let seq = p.new_sequence("Synthetic linked deletes", SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 2, None);
+    p.sequence_mut(seq).unwrap().program_extent = Some(ProgramExtentPolicy::Poema);
+    let mut video = Vec::new();
+    let mut audio = Vec::new();
+    for i in 0..5 {
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            let mut c = p.make_track_item(source, kind, rate.tick_of(i * 2 * nominal), TimeRange::new(Tick::ZERO, rate.tick_of(2 * nominal)), rate).unwrap();
+            // Pure geometry fixture: omit unresolved automatic motion NaNs.
+            c.effects.clear();
+            c.identity = Some(Box::new(ClipIdentity {
+                id: format!("delete_{}", c.id.0),
+                parent: None,
+                protection: None,
+                annotations: Default::default(),
+                handoff_offset: Tick::ZERO,
+                handoff_spans: Vec::new(),
+            }));
+            let q = p.sequence_mut(seq).unwrap();
+            if kind == TrackKind::Video {
+                video.push(c.id);
+                q.video_tracks[0].items.push(c);
+            } else {
+                audio.push(c.id);
+                q.audio_tracks[0].items.push(c);
+            }
+        }
+    }
+    let bed = p.make_track_item(source, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10 * nominal)), rate).unwrap();
+    let q = p.sequence_mut(seq).unwrap();
+    q.audio_tracks[1].items.push(bed);
+    q.audio_tracks[1].sync_lock = false;
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.linked_selection = true;
+    for (v, a) in video.iter().zip(&audio) {
+        s.execute(
+            "poema.linkComponents",
+            json!({"clips":[v.0,a.0],"id":format!("link_{}",v.0),"syncOffsets":{a.0.to_string():"0"},"provenance":{"fixture":"linked deletes"}}),
+        )
+        .unwrap();
+    }
+    (s, seq, video, audio)
+}
+
+#[test]
+fn ordinary_linked_deletes_preserve_canonical_intent_geometry_history_and_one_undo() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for family in ["remove", "ripple_delete", "lift"] {
+            let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+            let index = if family == "lift" { 2 } else { 1 };
+            let before = s.project.clone();
+            let links = ComponentLinks::read(&before, seq).unwrap().unwrap();
+            let depth = s.history.undo.len();
+            let (_, events, _lease) = s.command_journal.subscribe().unwrap();
+            let (command, params) = match family {
+                "remove" => ("timeline.delete", json!({"clips":[video[index].0,audio[index].0],"ripple":true})),
+                "ripple_delete" => ("edit.rippleDelete", json!({"clip":video[index].0})),
+                _ => ("edit.clear", json!({"clip":video[index].0})),
+            };
+            s.execute(command, params).unwrap();
+            let after = s.project.clone();
+            let q = after.sequence(seq).unwrap();
+            let mut expected = before.sequence(seq).unwrap().clone();
+            for track in [&mut expected.video_tracks[0], &mut expected.audio_tracks[0]] {
+                track.items.remove(index);
+                if family != "lift" {
+                    for c in &mut track.items[index..] {
+                        c.start -= rate.tick_of(2 * nominal);
+                    }
+                }
+            }
+            assert_eq!(q, &expected, "{family} geometry, carriers and untouched followers at {rate:?}");
+            let mut expected_links = links.clone();
+            expected_links.groups.remove(index);
+            assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap(), expected_links);
+            assert_eq!(s.history.undo.len(), depth + 1);
+            assert_eq!(events.try_recv().unwrap()["command"], command);
+            assert!(events.try_recv().is_err());
+            let encoded = filmcraft_format::try_encode_with_history(&after, None, None, false).unwrap();
+            assert_eq!(filmcraft_format::decode(&encoded).unwrap().project, *after);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project, before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.project, after);
+        }
+    }
+}
+
+#[test]
+fn guarded_agent_clear_uses_the_same_canonical_deletion_and_undo_boundary() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, video, _) = delete_fixture(rate, nominal);
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let basis = s.execute("agent.snapshot", json!({})).unwrap();
+        let preview = s.execute("agent.preview", json!({"token":basis["token"],"operations":[{"command":"edit.clear","params":{"clip":video[2].0}}]})).unwrap();
+        assert_eq!(s.project, before);
+        assert_eq!(s.history.undo.len(), depth);
+        s.execute("agent.commitPreview", json!({"token":basis["token"],"preview":preview["preview"]})).unwrap();
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let state = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        assert_eq!(state.groups.len(), 4);
+        assert!(s.project.sequence(seq).unwrap().find_item(video[2]).is_none());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn exact_partial_clears_keep_valid_groups_and_dissolve_pictureless_or_lonely_sound() {
+    // Alt selection is exact: it need not delete a person's other linked takes.
+    for remove in ["extra_audio", "picture", "last_audio"] {
+        let (mut s, v, a, b) = fixture();
+        s.execute("poema.linkComponents", intent(v, a, b)).unwrap();
+        s.state.linked_selection = false;
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let seq = s.state.active_sequence.unwrap();
+        let targets = match remove {
+            "extra_audio" => vec![b],
+            "picture" => vec![v],
+            _ => vec![a, b],
+        };
+        s.execute("edit.clear", json!({"clips":targets})).unwrap();
+        let state = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        if remove == "extra_audio" {
+            let mut expected = ComponentLinks::read(&before, seq).unwrap().unwrap();
+            let group = &mut expected.groups[0];
+            group.members.retain(|m| m != &b.to_string());
+            group.offsets.remove(&b.to_string());
+            group.sync_offsets.remove(&b.to_string());
+            assert_eq!(state, expected);
+        } else {
+            assert!(state.groups.is_empty());
+            for id in [v, a, b].into_iter().filter(|id| !targets.contains(id)) {
+                let mut expected = before.sequence(seq).unwrap().find_item(ClipId(id)).unwrap().1.clone();
+                expected.link = None;
+                assert_eq!(s.project.sequence(seq).unwrap().find_item(ClipId(id)).unwrap().1, &expected);
+            }
+        }
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let encoded = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+        assert_eq!(filmcraft_format::decode(&encoded).unwrap().project, *s.project);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+}
+
+#[test]
+fn locked_linked_delete_and_bad_agent_suffix_are_atomic() {
+    let (mut s, seq, video, _) = delete_fixture(filmcraft_time::FrameRate::FPS_24, 24);
+    let basis = s.execute("agent.snapshot", json!({})).unwrap();
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    assert!(s.execute("agent.apply",json!({"token":basis["token"],"operations":[{"command":"edit.clear","params":{"clip":video[1].0}},{"command":"edit.clear","params":{"clip":u64::MAX}}]})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
+    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0].locked = true;
+    let before = s.project.clone();
+    assert!(s.execute("edit.rippleDelete", json!({"clip":video[1].0})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
+}
 fn intent(v: u64, a: u64, b: u64) -> Value {
     json!({"clips":[b,v,a,b],"id":"link_synthetic","syncOffsets":{a.to_string():"254016000",b.to_string():"-508032000"},"provenance":{"source":"human","rationale":"synthetic named sound"}})
 }

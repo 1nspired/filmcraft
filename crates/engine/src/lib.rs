@@ -1283,6 +1283,22 @@ impl Session {
         merge: Option<&str>,
         f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
     ) -> Result<R> {
+        self.edit_sequence_checked(label, merge, false, f)
+    }
+
+    /// Clear/ripple-delete may remove canonical members. Reconcile that intent
+    /// inside their existing clone-and-check transaction, never in a second edit.
+    pub(crate) fn edit_sequence_deleting<R>(&mut self, label: &str, f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_sequence_checked(label, None, true, f)
+    }
+
+    fn edit_sequence_checked<R>(
+        &mut self,
+        label: &str,
+        merge: Option<&str>,
+        deleting: bool,
+        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
+    ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
         let human = !self.agent_bridge.staging;
         let media = self.media.clone();
@@ -1299,6 +1315,9 @@ impl Session {
                 let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
                 f(seq, &mut ctx, st)?
             };
+            if deleting {
+                crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
+            }
             crate::poema_track_curve::reconcile_human(p, &previous_project, seq_id, human)?;
             crate::poema_replace::reconcile_human(p, &previous_project, seq_id, human)?;
             p.next_id = next;
