@@ -488,6 +488,8 @@ fn opening_an_old_stale_sync_file_repairs_only_live_intent_and_keeps_source_and_
             assert!(result.unwrap_err().to_string().contains("managed file leases are not proved on this platform"));
             assert!(Arc::ptr_eq(&opened.project, &empty));
             assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "platform refusal creates no lock or output file");
+            assert!(opened.sequence_history.is_empty());
             continue;
         }
         let result = result.unwrap();
@@ -560,5 +562,28 @@ fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rew
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
         assert_eq!(serde_json::to_vec(&*s.sequence_history.versions["p_sync|q_sync"][&1]).unwrap(), saved);
+    }
+}
+
+#[test]
+fn old_position_repair_keeps_existing_zero_clamp_and_microsecond_settlement_intent() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+        for clamp in [false, true] {
+            let (s, seq, _, audio) = delete_fixture(rate, nominal);
+            let mut p = (*s.project).clone();
+            let a = audio[0];
+            if clamp {
+                let mut links = ComponentLinks::read(&p, seq).unwrap().unwrap();
+                let g = links.groups.iter_mut().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+                g.sync_offsets.insert(a.0.to_string(), (-rate.tick_of(3)).0.to_string());
+                p.item_mut(seq).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+            } else {
+                p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += Tick(127008);
+            }
+            let before = serde_json::to_vec(&p).unwrap();
+            assert!(crate::poema_component_links::reconcile_saved_positions(&mut p).unwrap().is_empty());
+            assert_eq!(serde_json::to_vec(&p).unwrap(), before);
+        }
     }
 }
