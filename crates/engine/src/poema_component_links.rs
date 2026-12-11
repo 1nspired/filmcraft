@@ -71,6 +71,10 @@ pub(crate) fn reconcile_deletion(p: &mut filmcraft_project::Project, before: &fi
             groups.push(group);
         } else {
             for (_, id, _) in survivors {
+                let (track, _) = q.find_item(id).ok_or_else(|| bad(CMD, "linked component disappeared"))?;
+                if let Some(track) = q.track(track).filter(|track| track.locked) {
+                    return Err(crate::EngineError::Other(format!("{} is locked. Unlock it before deleting its linked clips.", track.name)));
+                }
                 q.find_item_mut(id).ok_or_else(|| bad(CMD, "linked component disappeared"))?.1.link = None;
             }
         }
