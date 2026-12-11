@@ -465,11 +465,22 @@ fn carrier(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let identity: ClipIdentity = serde_json::from_value(value).map_err(|e| bad("poema.setCarrier", e.to_string()))?;
+    let mut identity: ClipIdentity = serde_json::from_value(value).map_err(|e| bad("poema.setCarrier", e.to_string()))?;
     identity.validate().map_err(|e| bad("poema.setCarrier", e))?;
     s.edit_sequence("Stamp Poema provenance", |q, _, _| {
+        let managed = q.program_extent == Some(filmcraft_project::ProgramExtentPolicy::Poema);
         let track = q.find_item(clip).map(|(track, _)| track).ok_or_else(|| bad("poema.setCarrier", "unknown clip"))?;
         let item = q.track_mut(track).and_then(|t| t.items.iter_mut().find(|c| c.id == clip)).ok_or_else(|| bad("poema.setCarrier", "unknown clip"))?;
+        // Human Poema gestures also stamp carriers through the guarded batch.
+        // Treat that human pin exactly like a desktop gesture, preserving the
+        // existing role rather than accidentally shortening the programme.
+        if managed
+            && identity.protection.as_deref() == Some("human")
+            && let Some(previous) = item.identity.as_ref().and_then(|id| id.protection.as_ref()).filter(|value| value.as_str() != "human")
+        {
+            identity.protection = Some(previous.clone());
+            identity.protect_human();
+        }
         item.identity = Some(Box::new(identity));
         Ok(())
     })?;
