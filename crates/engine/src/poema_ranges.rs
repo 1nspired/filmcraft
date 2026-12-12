@@ -222,8 +222,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                 match (original.find_item(id), q.find_item(id)) {
                     (Some((ot, o)), Some((nt, c))) => {
                         ot == nt
-                            && (o.item, o.source_in, o.duration, o.source_end_offset, o.speed, o.link)
-                                == (c.item, c.source_in, c.duration, c.source_end_offset, c.speed, c.link)
+                            && (o.item, o.source_in, o.duration, o.source_end_offset, o.speed)
+                                == (c.item, c.source_in, c.duration, c.source_end_offset, c.speed)
                     }
                     _ => false,
                 }
@@ -232,6 +232,10 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                 for member in &old.members {
                     if let Ok(id) = member.parse::<u64>() {
                         claimed.insert(id);
+                        // clear_track_range strips physical links before
+                        // rebuilding fragments. Restore this intact group's
+                        // old physical membership, never a new registration.
+                        q.find_item_mut(ClipId(id)).unwrap().1.link = original.find_item(ClipId(id)).unwrap().1.link;
                     }
                 }
                 links.groups.push(old);

@@ -149,7 +149,7 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 }
             });
             if source_changed || group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
-                return Err(bad(CMD, "Register this linked pair's sync before changing its source window."));
+                return Err(bad(CMD, "Register this linked pair's sync or unlink it before changing its source window."));
             }
             marks.insert(group.native.clone());
             continue; // Actual record geometry carries; neither saved reading is chosen.

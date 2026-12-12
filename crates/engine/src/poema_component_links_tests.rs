@@ -1319,3 +1319,31 @@ fn an_unresolved_mark_survives_a_zero_clamp_that_hides_the_geometric_mismatch() 
     assert_eq!(loaded.project, *s.project);
     assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
 }
+
+#[test]
+fn an_earlier_range_carries_an_intact_ambiguous_pair_without_rebuilding_its_registration() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, nominal);
+        let old = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        let group = old.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        let delta = rate.tick_of(5);
+        s.execute("poema.exciseRange", json!({"start":"0","end":delta.0.to_string(),"ripple":true})).unwrap();
+        let after = s.project.clone();
+        assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap().groups.iter().find(|g| g.native == group.native), Some(group));
+        for member in &group.members {
+            let id = ClipId(member.parse().unwrap());
+            let mut expected = before.sequence(seq).unwrap().find_item(id).unwrap().1.clone();
+            expected.start -= delta;
+            assert_eq!(*after.sequence(seq).unwrap().find_item(id).unwrap().1, expected);
+        }
+        assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+        assert_eq!(s.history.undo.len(), depth+1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+    }
+}
