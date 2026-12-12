@@ -1331,6 +1331,9 @@ impl Session {
                 let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
                 f(seq, &mut ctx, st)?
             };
+            // Name an unresolved split before sequence validation or deletion
+            // cleanup can report a secondary canonical/identity error.
+            crate::poema_component_links::guard_unresolved(p, &previous_project, seq_id, &Default::default())?;
             if deleting {
                 crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
                 crate::poema_captions::reconcile_deletion(p, &previous_project, seq_id)?;

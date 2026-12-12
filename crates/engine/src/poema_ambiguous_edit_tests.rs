@@ -41,7 +41,8 @@ fn unresolved_groups_cannot_be_split_removed_replaced_or_reregistered_by_an_edit
                     Ok(serde_json::Value::Null)
                 }),
             };
-            assert!(result.unwrap_err().to_string().contains("Register this linked pair's sync or unlink it"), "{rate:?} {family}");
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("Register this linked pair's sync or unlink it"), "{rate:?} {family}: {error}");
             assert_eq!(s.project, before, "{family}: complete graph unchanged");
             assert_eq!(s.history.undo.len(), depth);
             assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
