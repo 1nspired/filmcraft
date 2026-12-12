@@ -1184,6 +1184,11 @@ fn retimed_pair_source_edits_keep_exact_registration_and_one_undo_redo() {
                             c.speed = speed;
                             c.source_in = rate.tick_of(2 * nominal);
                         }
+                        // Leave real record room for a negative regular head
+                        // trim; extending into the previous clip clamps to zero.
+                        for id in [video[4], audio[4]] {
+                            p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap().1.start += rate.tick_of(2 * nominal);
+                        }
                         s.project = Arc::new(p);
                         s.state.linked_selection = false;
                         let before = s.project.clone();
