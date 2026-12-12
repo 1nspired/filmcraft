@@ -120,7 +120,12 @@ fn poema_ntsc_source_and_record_phases_read_the_nearest_whole_sample() {
                                 assert_ne!(2 * remainder, denominator, "the five NTSC residues never tie at half a sample");
                                 let nearest = numerator.div_euclid(denominator) + i64::from(2 * remainder > denominator);
                                 let expected = if channel == 0 { phase_tone(nearest, usize::from(source_channel)) } else { 0.0 };
-                                assert_eq!(actual.to_bits(), expected.to_bits(), "Poema {rate:?}, source {source_frame}, record {record_frame}, source channel {source_channel}, sample {}, output {channel}", start + i as i64);
+                                assert_eq!(
+                                    actual.to_bits(),
+                                    expected.to_bits(),
+                                    "Poema {rate:?}, source {source_frame}, record {record_frame}, source channel {source_channel}, sample {}, output {channel}",
+                                    start + i as i64
+                                );
                             }
                         }
                     }
@@ -1307,11 +1312,7 @@ fn unity_speed_fractional_source_and_record_phases_are_nearest_and_partition_inv
                     point = point.clamp(source, source + 100.0 + residual as f64 * 48000.0 / TICKS_PER_SECOND as f64 - 48000.0 / TICKS_PER_SECOND as f64);
                 }
                 let limit = (37.6 + 100.0_f64).floor() as i64;
-                let expected = if n >= limit {
-                    0.0
-                } else {
-                    signal(point.round() as i64, 0)
-                };
+                let expected = if n >= limit { 0.0 } else { signal(point.round() as i64, 0) };
                 for channel in &mixed {
                     assert!(close(channel[(n - 37) as usize], expected, 1e-5), "sample{n}:{} vs{expected},residual{residual}", channel[(n - 37) as usize]);
                 }
