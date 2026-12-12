@@ -311,7 +311,14 @@ mod tests {
                 .unwrap();
             c.effects.clear();
             c.link = None;
-            c.identity = Some(Box::new(ClipIdentity { id: format!("finish_{}", c.id.0), ..Default::default() }));
+            c.identity = Some(Box::new(ClipIdentity {
+                id: format!("finish_{}", c.id.0),
+                parent: None,
+                protection: None,
+                annotations: BTreeMap::new(),
+                handoff_offset: Tick::ZERO,
+                handoff_spans: Vec::new(),
+            }));
             ids.push(c.id);
             p.sequence_mut(seq).unwrap().video_tracks[0].items.push(c);
         }
@@ -408,6 +415,5 @@ mod tests {
         assert!(event.get("finishCaptureError").is_none());
         assert!(events.try_recv().is_err());
         assert!(s.execute("poema.finishJournal", json!({"after":"0"})).unwrap()["receipts"].as_array().unwrap().is_empty());
-        let _ = Tick::ZERO;
     }
 }
