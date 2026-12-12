@@ -130,6 +130,7 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
             return Err(bad(CMD, "Cutting out a range with picture or audio transitions isn't supported."));
         }
         let old_links = own_links(p, seq)?;
+        let observed = crate::poema_component_links::observed_offsets(p, seq)?;
         let range = TimeRange { start: a, duration: b - a };
         let duration = |_: filmcraft_project::ItemId| None;
         let start = |_: filmcraft_project::ItemId| Tick::ZERO;
@@ -212,7 +213,35 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         let mut links = ComponentLinks { schema: 1, groups: vec![] };
         let mut taken: BTreeSet<String> = old_links.groups.iter().map(|g| g.id.clone()).collect();
         let mut claimed = BTreeSet::new();
+        let original = p.sequence(seq).ok_or(EngineError::NoSequence)?.clone();
         for old in old_links.groups {
+            // An untouched pair is transported, never re-registered by an
+            // earlier range. Preserve its saved fields, including uncertainty.
+            let intact = old.members.iter().all(|key| {
+                let Ok(id) = key.parse().map(ClipId) else { return false };
+                match (original.find_item(id), q.find_item(id)) {
+                    (Some((ot, o)), Some((nt, c))) => {
+                        ot == nt
+                            && (o.item, o.source_in, o.duration, o.source_end_offset, o.speed)
+                                == (c.item, c.source_in, c.duration, c.source_end_offset, c.speed)
+                    }
+                    _ => false,
+                }
+            });
+            if intact && old.members.iter().any(|id| id.parse::<u64>().ok().is_some_and(|v| observed.contains_key(&ClipId(v)))) {
+                for member in &old.members {
+                    if let Ok(id) = member.parse::<u64>() {
+                        claimed.insert(id);
+                        // clear_track_range strips physical links before
+                        // rebuilding fragments. Restore this intact group's
+                        // old physical membership, never a new registration.
+                        let physical = original.find_item(ClipId(id)).ok_or_else(|| bad(CMD, "carried linked component is missing"))?.1.link;
+                        q.find_item_mut(ClipId(id)).ok_or_else(|| bad(CMD, "carried linked component disappeared"))?.1.link = physical;
+                    }
+                }
+                links.groups.push(old);
+                continue;
+            }
             let picture = old.members.iter().find(|key| {
                 fragments.iter().any(|f| {
                     f.original.to_string() == **key && q.find_item(f.clip).is_some_and(|(t, _)| q.track(t).is_some_and(|t| t.kind == TrackKind::Video))

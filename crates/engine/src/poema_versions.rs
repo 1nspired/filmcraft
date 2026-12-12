@@ -735,6 +735,14 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             destination.metadata.remove(filmcraft_project::COMPONENT_LINKS_KEY);
         }
     }
+    match selected.metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY) {
+        Some(raw) => {
+            destination.metadata.insert(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY.into(), raw.clone());
+        }
+        None => {
+            destination.metadata.remove(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY);
+        }
+    }
     let mut meta: Value =
         serde_json::from_str(selected.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(SELECT, "archived editorial metadata missing"))?)
             .map_err(|e| bad(SELECT, e.to_string()))?;

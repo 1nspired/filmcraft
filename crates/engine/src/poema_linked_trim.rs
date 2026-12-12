@@ -210,6 +210,7 @@ fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value>
     crate::poema_components::neutral(original)?;
     let mut q = original.clone();
     let mut links = crate::poema_components::own_links(&s.project, sequence)?;
+    let observed = crate::poema_component_links::observed_offsets(&s.project, sequence)?;
     if require_links && links.groups.is_empty() {
         return Err(bad(CMD, "canonical linked context required"));
     }
@@ -355,8 +356,11 @@ fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value>
             }
             let offset = link_tick(group.offsets.get(member).ok_or_else(|| bad(CMD, "placement missing"))?).map_err(|e| bad(CMD, e))?;
             let sync = link_tick(group.sync_offsets.get(member).ok_or_else(|| bad(CMD, "sync missing"))?).map_err(|e| bad(CMD, e))?;
-            q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1.start =
-                record(i128::from(host_start.0) + i128::from(offset.0) + i128::from(sync.0), unit)?;
+            q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1.start = if let Some(relative) = observed.get(&audio) {
+                host_start + *relative
+            } else {
+                record(i128::from(host_start.0) + i128::from(offset.0) + i128::from(sync.0), unit)?
+            };
         }
     }
     for track in q.all_tracks_mut() {

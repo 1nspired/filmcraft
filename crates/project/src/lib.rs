@@ -11,7 +11,7 @@
 
 mod clip_identity;
 mod component_links;
-pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
+pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, LINK_TIMING_AMBIGUITY_KEY, link_address, link_tick, link_timing_marks};
 mod framing;
 pub use framing::{FRAME_LAYOUT_KEY, FrameLayout, PicturePose, REFRAME_KEY, Reframe};
 mod audio_crossfades;
