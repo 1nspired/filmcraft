@@ -463,11 +463,11 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
         // ClipIdentity lives in the mandatory Poema extension. Unmanaged clips
         // retain the upstream floor read, including an odd-frame NTSC slip;
-        // opting into fractional reads would filter their existing audio.
-        // A Poema clip can begin between PCM samples. Retain its actual native
-        // source phase instead of truncating it, and sample
-        // the affine source clock per point so a clamped first point cannot
-        // shift the rest of a block (or make request partitioning audible).
+        // opting into a different sample read would change their existing audio.
+        // Joe's 2026-12-10 Poema law: retain the exact native source/record
+        // clocks, but read the nearest whole source sample, never a blend.
+        // Resolve every point from its affine clock so source-tail clamping
+        // cannot shift the rest of a block or make partitioning audible.
         let affine = item.source_in + (at - item.start);
         let first = affine.to_units_floor(sr as i64);
         if item.identity.is_none() || item.frame_hold.is_some() || (Tick::from_units(first, sr as i64) == affine && src_start_ticks == affine) {
@@ -478,16 +478,14 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
                 for (channel, ch) in raw.channels.iter().enumerate() {
                     for i in 0..n {
                         let source = item.source_time_at(Tick::from_units(a0 + i as i64, sr as i64));
-                        // Split the exact tick ratio before converting the
-                        // fraction, so aligned samples stay exactly aligned
-                        // regardless of request size or a long source offset.
+                        // Exact integer ratio: no floating phase accumulation.
+                        // Half-up is deterministic; the five NTSC frame
+                        // residues at48k never contain a half-sample tie.
                         let scaled = i128::from(source.0) * i128::from(sr);
                         let unit = i128::from(TICKS_PER_SECOND);
-                        let index = (scaled.div_euclid(unit) - i128::from(first)).max(0) as usize;
-                        let fraction = (scaled.rem_euclid(unit) as f64 / TICKS_PER_SECOND as f64) as f32;
-                        let a = ch.get(index).copied().unwrap_or(0.0);
-                        let bb = ch.get(index + 1).copied().unwrap_or(a);
-                        b.channels[channel][i] = a + (bb - a) * fraction;
+                        let nearest = scaled.div_euclid(unit) + i128::from(2 * scaled.rem_euclid(unit) >= unit);
+                        let index = (nearest - i128::from(first)).max(0) as usize;
+                        b.channels[channel][i] = ch.get(index).copied().unwrap_or(0.0);
                     }
                 }
                 b
