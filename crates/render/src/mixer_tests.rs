@@ -97,30 +97,34 @@ fn ordinary_ntsc_odd_frame_slips_keep_upstream_floor_pcm() {
 }
 
 #[test]
-fn poema_ntsc_odd_frame_slips_keep_fractional_pcm() {
+fn poema_ntsc_source_and_record_phases_read_the_nearest_whole_sample() {
+    // Joe's 2026-12-10 law. Original synthetic source by @1nspired. The
+    // reference uses rational frame/sample arithmetic, not renderer helpers.
     for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
-        for source_frame in [1, 3, 7] {
-            for source_channel in 0..2 {
-                let rig = phase_rig(rate, source_frame, true, source_channel);
-                for start in [0, 101, 480] {
-                    let rendered = rig.mix(start, 257);
-                    for (channel, samples) in rendered.iter().enumerate() {
-                        for (i, actual) in samples.iter().enumerate() {
-                            let denominator = rate.num;
-                            let numerator = source_frame * SR * rate.den + (start + i as i64) * denominator;
-                            let index = numerator / denominator;
-                            let fraction = ((numerator % denominator) as f64 / denominator as f64) as f32;
-                            let a = phase_tone(index, usize::from(source_channel));
-                            let b = phase_tone(index + 1, usize::from(source_channel));
-                            let expected = if channel == 0 { a + (b - a) * fraction } else { 0.0 };
-                            assert_eq!(
-                                actual.to_bits(),
-                                expected.to_bits(),
-                                "Poema {rate:?}, slip {source_frame}, source {source_channel}, sample {}, channel {channel}",
-                                start + i as i64
-                            );
+        for source_frame in 50..55 {
+            for record_frame in 0..5 {
+                let record_first = record_frame * SR * rate.den / rate.num;
+                for source_channel in 0..2 {
+                    let mut rig = phase_rig(rate, source_frame, true, source_channel);
+                    rig.track(0).items[0].start = rate.tick_of(record_frame);
+                    let unchanged = rig.p.clone();
+                    for offset in [0, 101, 480] {
+                        let start = record_first + offset;
+                        let rendered = rig.mix(start, 257);
+                        assert_eq!(rig.mix_cut(start, 257, &[1, 7, 19], None), rendered, "sample partitioning");
+                        for (channel, samples) in rendered.iter().enumerate() {
+                            for (i, actual) in samples.iter().enumerate() {
+                                let numerator = (source_frame - record_frame) * SR * rate.den + (start + i as i64) * rate.num;
+                                let denominator = rate.num;
+                                let remainder = numerator.rem_euclid(denominator);
+                                assert_ne!(2 * remainder, denominator, "the five NTSC residues never tie at half a sample");
+                                let nearest = numerator.div_euclid(denominator) + i64::from(2 * remainder > denominator);
+                                let expected = if channel == 0 { phase_tone(nearest, usize::from(source_channel)) } else { 0.0 };
+                                assert_eq!(actual.to_bits(), expected.to_bits(), "Poema {rate:?}, source {source_frame}, record {record_frame}, source channel {source_channel}, sample {}, output {channel}", start + i as i64);
+                            }
                         }
                     }
+                    assert_eq!(rig.p, unchanged, "rendering never rounds the saved source or record clock");
                 }
             }
         }
@@ -1278,9 +1282,9 @@ fn source_audio_window_matches_the_analytic_curve_and_survives_physical_cuts() {
 }
 
 // Original synthetic sample-phase regressions by @1nspired. These guard the
-// declared continuous native source clock, independently of any file decoder.
+// exact native clocks with the nearest-whole-sample read law, independently of any file decoder.
 #[test]
-fn unity_speed_fractional_source_and_record_phases_are_interpolated_and_partition_invariant() {
+fn unity_speed_fractional_source_and_record_phases_are_nearest_and_partition_invariant() {
     fn signal(n: i64, _: usize) -> f32 {
         (n.rem_euclid(17) as f32) / 32.0
     }
@@ -1306,9 +1310,7 @@ fn unity_speed_fractional_source_and_record_phases_are_interpolated_and_partitio
                 let expected = if n >= limit {
                     0.0
                 } else {
-                    let index = point.floor() as i64;
-                    let fraction = (point - index as f64) as f32;
-                    signal(index, 0) + (signal(index + 1, 0) - signal(index, 0)) * fraction
+                    signal(point.round() as i64, 0)
                 };
                 for channel in &mixed {
                     assert!(close(channel[(n - 37) as usize], expected, 1e-5), "sample{n}:{} vs{expected},residual{residual}", channel[(n - 37) as usize]);
