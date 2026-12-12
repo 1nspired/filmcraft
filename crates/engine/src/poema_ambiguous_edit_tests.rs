@@ -16,8 +16,11 @@ fn subject(rate: FrameRate, nominal: i64) -> (Session, ItemId, ClipId, ClipId) {
 #[test]
 fn unresolved_groups_cannot_be_split_removed_replaced_or_reregistered_by_an_edit() {
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
-        for family in ["excise", "lift-range", "blade", "lift", "remove", "replace", "registration"] {
+        for family in ["excise", "lift-range", "blade", "blade-no-identity", "lift", "remove", "replace", "registration"] {
             let (mut s, seq, video, _) = subject(rate, nominal);
+            if family == "blade-no-identity" {
+                std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(video).unwrap().1.identity = None;
+            }
             let before = s.project.clone();
             let depth = s.history.undo.len();
             let at = before.sequence(seq).unwrap().find_item(video).unwrap().1.start;
@@ -26,7 +29,7 @@ fn unresolved_groups_cannot_be_split_removed_replaced_or_reregistered_by_an_edit
                     "poema.exciseRange",
                     json!({"start":(at+rate.tick_of(2)).0.to_string(),"end":(at+rate.tick_of(4)).0.to_string(),"ripple":family=="excise"}),
                 ),
-                "blade" => s.execute("timeline.razor", json!({"clip":video.0,"time":(at+rate.tick_of(2)).0})),
+                "blade" | "blade-no-identity" => s.execute("timeline.razor", json!({"clip":video.0,"time":(at+rate.tick_of(2)).0})),
                 "lift" => s.execute("edit.clear", json!({"clip":video.0})),
                 "remove" => s.execute("timeline.delete", json!({"clips":[video.0],"ripple":true})),
                 _ => s.edit("Unregistered rewrite", |p, _| {

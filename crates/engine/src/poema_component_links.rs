@@ -137,6 +137,8 @@ pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraf
     let next: ComponentLinks = serde_json::from_str(raw).map_err(|_| unresolved_edit())?;
     let old_q = before.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
     let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    let old_ids: BTreeSet<_> = old_q.all_tracks().flat_map(|t| &t.items).map(|c| c.id).collect();
+    let minted: Vec<_> = q.all_tracks().flat_map(|t| &t.items).filter(|c| !old_ids.contains(&c.id)).collect();
     for group in old.groups.iter().filter(|g| unresolved.contains(&g.id) && !registered.contains(&g.native)) {
         if next.groups.iter().find(|g| g.native == group.native) != Some(group) {
             return Err(unresolved_edit());
@@ -156,6 +158,22 @@ pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraf
             let (_, old) = old_q.find_item(id).ok_or_else(unresolved_edit)?;
             let (_, new) = q.find_item(id).ok_or_else(unresolved_edit)?;
             if (old.item, old.speed, old.reverse, old.frame_hold) != (new.item, new.speed, new.reverse, new.frame_hold) {
+                return Err(unresolved_edit());
+            }
+            // Razor gives the right halves a NEW physical link. The old
+            // group can therefore look unchanged while its descendants escape.
+            // Identity ancestry is authoritative; the removed-tail geometry
+            // also covers clips without editorial identities.
+            if minted.iter().any(|c| {
+                c.identity.as_ref().and_then(|i| i.parent.as_deref()).is_some_and(|parent| old.identity.as_ref().is_some_and(|i| i.id == parent))
+                    || new.duration < old.duration
+                        && c.item == old.item
+                        && c.speed == old.speed
+                        && c.start >= new.end()
+                        && c.start < new.start + old.duration
+                        && c.source_in >= new.source_out()
+                        && c.source_in < old.source_out()
+            }) {
                 return Err(unresolved_edit());
             }
             deltas.push((new.source_in - old.source_in, new.start - old.start, old.speed));
