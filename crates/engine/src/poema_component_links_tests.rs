@@ -1274,6 +1274,8 @@ fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_re
         assert_eq!(loaded.project, *after);
         assert_eq!(loaded.history, *s.sequence_history);
         assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
+        // This control is one-sided. Coupled slips are now explicitly allowed.
+        s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
         let frozen = s.project.clone();
         let depth = s.history.undo.len();
         let err = s.execute("timeline.slip", json!({"clip":v.0,"deltaFrames":1})).unwrap_err();
