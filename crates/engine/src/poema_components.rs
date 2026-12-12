@@ -72,7 +72,7 @@ pub(super) fn neutral(q: &Sequence) -> Result<()> {
 }
 /// Keep recorded link offsets as intent; a moved picture carries its partners
 /// from the native baseline (not a delta from an already clamped audio start).
-fn carry(q: &mut Sequence, links: &ComponentLinks) -> Result<()> {
+fn carry(q: &mut Sequence, links: &ComponentLinks, observed: &BTreeMap<ClipId, Tick>) -> Result<()> {
     for group in &links.groups {
         let host = group
             .members
@@ -88,7 +88,8 @@ fn carry(q: &mut Sequence, links: &ComponentLinks) -> Result<()> {
             if audio {
                 let offset = link_tick(&group.offsets[id]).map_err(|e| bad(CMD, e))?;
                 let sync = link_tick(&group.sync_offsets[id]).map_err(|e| bad(CMD, e))?;
-                let start = i128::from(host.0) + i128::from(offset.0) + i128::from(sync.0);
+                let relative = observed.get(&key).map_or(i128::from(offset.0) + i128::from(sync.0), |v| i128::from(v.0));
+                let start = i128::from(host.0) + relative;
                 let start = i64::try_from(start.max(0)).ok().filter(|n| *n <= Tick::MAX.0).ok_or_else(|| bad(CMD, "linked start outside native range"))?;
                 q.find_item_mut(key).ok_or_else(|| bad(CMD, "linked sound missing"))?.1.start = Tick(start);
             }
@@ -229,7 +230,8 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
     }
     let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let clip = ClipId(request.clip);
-    s.edit("Set linked sound sync offset", move |p, _| {
+    s.edit_snapshot("Set linked sound sync offset", move |p, _| {
+        let before_project = p.clone();
         let mut q = p.sequence(sequence).ok_or(EngineError::NoSequence)?.clone();
         neutral(&q)?;
         if !q.audio_crossfades.is_empty() || !q.program_transitions.is_empty() || i128::from(offset.0).abs() > i128::from(q.settings.frame_rate.tick_of(240).0) + i128::from(MICRO / 2) {
@@ -252,6 +254,7 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
             .ok_or_else(|| bad(SYNC, "linked picture missing"))?;
         let baseline = link_tick(group.offsets.get(&key).ok_or_else(|| bad(SYNC, "canonical baseline missing"))?).map_err(|e| bad(SYNC, e))?;
         group.sync_offsets.insert(key, offset.0.to_string());
+        let resolved = group.native.clone();
         let value = i128::from(host.0) + i128::from(baseline.0) + i128::from(offset.0);
         // Poema settleSeconds: within one microsecond use the exact record
         // frame, otherwise retain saved six-decimal sound timing. Intent stays
@@ -275,6 +278,12 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
         p.next_id = next;
         *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
         save_links(p, sequence, &links)?;
+        // Registering this pair must not incidentally rebuild a different
+        // unresolved pair whose sound the new placement would overwrite.
+        crate::poema_component_links::guard_unresolved(p, &before_project, sequence, &std::collections::BTreeSet::from([resolved.clone()]))?;
+        let mut marks = filmcraft_project::link_timing_marks(p, sequence).map_err(EngineError::Other)?;
+        marks.remove(&resolved);
+        crate::poema_component_links::store_marks(p, sequence, &marks)?;
         Ok(json!({"clip":clip.0,"offset":offset.0.to_string(),"before":before.0.to_string(),"audioStart":start.0.to_string(),"audioEnd":end.0.to_string(),"overwrites":overwritten}))
     })
 }
@@ -323,6 +332,7 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
         let mut q = p.sequence(seq).ok_or(EngineError::NoSequence)?.clone();
         neutral(&q)?;
         let mut links = own_links(p, seq)?;
+        let observed = crate::poema_component_links::observed_offsets(p, seq)?;
         let rate = q.settings.frame_rate;
         let duration = if i.video {
             let frames = i.duration_frames.filter(|n| *n > 0 && *n <= i64::MAX as u64).ok_or_else(|| bad(CMD, "need positive picture frame duration"))?;
@@ -381,7 +391,7 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
             for c in q.video_tracks[0].items.iter_mut().skip(at) {
                 c.start = plus(c.start, duration)?;
             }
-            carry(&mut q, &links)?;
+            carry(&mut q, &links, &observed)?;
         }
         let mut made = vec![];
         let mut video_id = None;
@@ -463,7 +473,7 @@ pub(crate) fn insert(s: &mut Session, params: &Value) -> Result<Value> {
                 let take = (wanted - prev).max(Tick::ZERO).min(room);
                 q.video_tracks[0].items[at].start = plus(q.video_tracks[0].items[at].start, take)?;
             }
-            carry(&mut q, &links)?;
+            carry(&mut q, &links, &observed)?;
         }
         for t in &mut q.audio_tracks {
             t.items.sort_by_key(|c| c.start);

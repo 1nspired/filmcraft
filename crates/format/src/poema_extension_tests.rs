@@ -27,7 +27,7 @@ fn current_and_archive_only_audio_auditions_require_v12_and_roundtrip_exactly() 
         let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(wire["project"].get("poema_audio_sync").is_none());
         assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
-        for old in [7, 10, 11, 15] {
+        for old in [7, 10, 11, 16] {
             wire["poema_extension"]["version"] = serde_json::json!(old);
             assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "mislabeled version {old}");
         }
@@ -600,5 +600,28 @@ fn current_and_archive_only_camera_program_state_requires_v14_and_keeps_core_sch
         wire.as_object_mut().unwrap().remove("poema_extension");
         wire["project"]["items"][id.0.to_string()]["metadata"]["poema.cameraProgram.v1"] = serde_json::json!(state);
         assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn unresolved_link_marks_require_v15_in_current_and_archived_state() {
+    let (mut p, mut history) = fixture();
+    let id = p.sequences().next().unwrap().id;
+    p.item_mut(id).unwrap().metadata.insert(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY.into(), serde_json::json!({"schema":1,"groups":["99"]}).to_string());
+    for versions in history.versions.values_mut() {
+        for version in versions.values_mut() {
+            Arc::make_mut(version).snapshot = Arc::new(p.clone());
+        }
+    }
+    for live in [p.clone(), fixture().0] {
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let loaded = decode(&bytes).unwrap();
+        assert_eq!(loaded.project, live);
+        assert_eq!(loaded.history, history);
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["poema_extension"]["version"], 15);
+        wire["poema_extension"]["version"] = serde_json::json!(14);
+        assert!(decode(&serde_json::to_vec(&wire).unwrap()).unwrap_err().to_string().contains("unresolved linked timing"));
+        assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
     }
 }
