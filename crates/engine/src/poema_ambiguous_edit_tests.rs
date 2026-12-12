@@ -24,6 +24,9 @@ fn unresolved_groups_cannot_be_partly_removed_split_replaced_or_reregistered_by_
             if matches!(family, "lift" | "remove") {
                 s.state.linked_selection = false;
             }
+            if family == "remove" {
+                std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks.iter_mut().for_each(|t| t.sync_lock = false);
+            }
             let before = s.project.clone();
             let depth = s.history.undo.len();
             let at = before.sequence(seq).unwrap().find_item(video).unwrap().1.start;
@@ -138,6 +141,13 @@ fn complete_ambiguous_pair_deletion_keeps_its_registration_in_undo() {
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
         for range in [false, true] {
             let (mut s, seq, video, audio) = subject(rate, nominal);
+            // Model the old sound HEAD trim: retain its tail inside programme.
+            let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+            let picture_end = q.find_item(video).unwrap().1.end();
+            let sound = q.find_item_mut(audio).unwrap().1;
+            let cut = sound.end() - picture_end;
+            sound.duration -= cut;
+            sound.source_in += cut;
             let before = s.project.clone();
             let depth = s.history.undo.len();
             let q = before.sequence(seq).unwrap();

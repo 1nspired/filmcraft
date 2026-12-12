@@ -1275,18 +1275,19 @@ fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_re
         assert_eq!(loaded.project, *after);
         assert_eq!(loaded.history, *s.sequence_history);
         assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
-        // Link ON still refuses a one-sided source change when its partner is locked.
+        // Link ON still refuses an edit that changes only one source relationship.
         s.execute("sequence.linkedSelection", json!({"on":true})).unwrap();
-        let audio_track = s.active_sequence().unwrap().find_item(a).unwrap().0;
-        s.execute("timeline.setTrack", json!({"track":audio_track.0,"locked":true})).unwrap();
         let frozen = s.project.clone();
         let depth = s.history.undo.len();
-        let err = s.execute("timeline.slip", json!({"clip":v.0,"deltaFrames":1})).unwrap_err();
+        let err = s
+            .edit("Synthetic one-sided source edit with link ON", |p, _| {
+                p.sequence_mut(seq).unwrap().find_item_mut(v).unwrap().1.source_in += rate.tick_of(1);
+                Ok(())
+            })
+            .unwrap_err();
         assert!(err.to_string().contains("Register this linked pair"));
         assert_eq!(s.project, frozen);
         assert_eq!(s.history.undo.len(), depth);
-        s.execute("timeline.setTrack", json!({"track":audio_track.0,"locked":false})).unwrap();
-        let frozen = s.project.clone();
         s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":member.id,"syncOffsets":{a.0.to_string():"0"},"provenance":member.provenance}))
             .unwrap();
         assert!(crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
