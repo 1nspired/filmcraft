@@ -83,7 +83,7 @@ pub(crate) fn reconcile_deletion(p: &mut filmcraft_project::Project, before: &fi
     if next == prior { next.check(q).map_err(|e| bad(CMD, e)) } else { store(p, seq, &next) }
 }
 fn saved_precision(tick: i128) -> Result<String> {
-    // One microsecond is exact in FilmCraft's clock. Round each signed baseline,
+    // One microsecond is exact in FilmCraft's clock. Round each signed sync field,
     // never record or source geometry. Saved-precision host parity is checked
     // independently before publication.
     const MICRO: i128 = 254016;
@@ -94,6 +94,253 @@ fn saved_precision(tick: i128) -> Result<String> {
     }
     Ok(value.to_string())
 }
+/// Reconcile every changed sequence before any ordinary project edit commits.
+/// Snapshot publication/restore uses its already checked intent, not a second
+/// interpretation of the difference from the currently live version.
+pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project) -> Result<()> {
+    let ids: Vec<_> = before.sequences().filter(|item| item.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|item| item.id).collect();
+    for seq in ids {
+        let (Some(filmcraft_project::ItemKind::Sequence(old)), Some(filmcraft_project::ItemKind::Sequence(new))) =
+            (before.item(seq).map(|i| &i.kind), p.item(seq).map(|i| &i.kind))
+        else {
+            continue;
+        };
+        if std::sync::Arc::ptr_eq(old, new) {
+            continue;
+        }
+        reconcile_positions(p, before, seq)?;
+    }
+    Ok(())
+}
+
+/// Keep Legacy's stored sync sign and the actual native placement together.
+/// Picture-only source/head changes subtract their programme delta from sync;
+/// sound-only source changes keep sync. The baseline compensates without moving
+/// either clip. Record-only moves retain the relative-position law. Both authors
+/// use this inside the gesture's existing clone-and-check and Undo transaction.
+pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId) -> Result<()> {
+    let Some(old) = ComponentLinks::read(before, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
+    let Some(mut links) = ComponentLinks::read(p, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
+    let old_q = before.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    let picture = |q: &filmcraft_project::Sequence, group: &ComponentLink| {
+        group
+            .members
+            .iter()
+            .filter_map(|id| link_address(id).ok())
+            .filter_map(|id| q.find_item(ClipId(id)))
+            .find(|(track, _)| q.track(*track).is_some_and(|t| t.kind == TrackKind::Video))
+            .map(|(_, c)| (c.start, c.source_in, c.speed, c.item))
+    };
+    let old_groups: BTreeMap<_, _> = old.groups.iter().map(|g| (g.native.clone(), g)).collect();
+    let unresolved: BTreeSet<String> = saved_sequence_conflicts(before, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
+    let mut changed = false;
+    for group in &mut links.groups {
+        let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
+        // An explicit Poema command registered its new relationship itself.
+        // Do not derive another intent over that already checked registration.
+        if group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
+            continue;
+        }
+        // A saved mismatch does not reveal whether an older editor moved a
+        // clip or trimmed its head. Ordinary edits may not silently carry it
+        // back to an inferred address. Explicit re-link/sync registration above
+        // is the only way to choose that relationship.
+        let geometry_changed = group.members.iter().any(|member| {
+            let Ok(id) = link_address(member) else { return true };
+            match (old_q.find_item(ClipId(id)), q.find_item(ClipId(id))) {
+                (Some((ot, o)), Some((nt, n))) => {
+                    (ot, o.item, o.start, o.duration, o.source_in, o.source_end_offset, o.speed)
+                        != (nt, n.item, n.start, n.duration, n.source_in, n.source_end_offset, n.speed)
+                }
+                _ => true,
+            }
+        });
+        if geometry_changed && unresolved.contains(&prior.id) {
+            return Err(bad(CMD, "This linked sound has a saved alignment conflict. Review its sync offset or unlink it before editing the pair."));
+        }
+        let (Some(old_picture), Some(new_picture)) = (picture(old_q, prior), picture(q, group)) else { continue };
+        let (old_start, old_source, old_speed, old_item) = old_picture;
+        let (new_start, new_source, new_speed, new_item) = new_picture;
+        // Replacements and retimes have their own source registration. Do not
+        // interpret a different media item/rate as a slip of this source.
+        let picture_head = old_item == new_item
+            && before.item(old_item).map(|i| &i.kind) == p.item(new_item).map(|i| &i.kind)
+            && old_speed == new_speed
+            && old_source != new_source;
+        // A linked roll can trim the edge sound while interior sound pieces
+        // stay put. They keep their sync too; their baseline follows the head.
+        let coupled_head = picture_head
+            && group.members.iter().any(|member| {
+                let Ok(id) = link_address(member) else { return false };
+                let (Some((track, after)), Some((_, earlier))) = (q.find_item(ClipId(id)), old_q.find_item(ClipId(id))) else { return false };
+                q.track(track).is_some_and(|t| t.kind == TrackKind::Audio)
+                    && earlier.item == after.item
+                    && earlier.speed == after.speed
+                    && earlier.source_in != after.source_in
+            });
+        for member in &group.members {
+            let id = ClipId(link_address(member).map_err(crate::EngineError::Other)?);
+            let (track, after) = q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing"))?;
+            if q.track(track).is_none_or(|t| t.kind != TrackKind::Audio) {
+                continue;
+            }
+            let (_, earlier) = old_q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing before edit"))?;
+            let sound_head = earlier.item == after.item
+                && before.item(earlier.item).map(|i| &i.kind) == p.item(after.item).map(|i| &i.kind)
+                && earlier.speed == after.speed
+                && earlier.source_in != after.source_in;
+            let delta = (i128::from(after.start.0) - i128::from(new_start.0)) - (i128::from(earlier.start.0) - i128::from(old_start.0));
+            if delta == 0 && !picture_head && !sound_head {
+                continue;
+            }
+            let sync = link_tick(&prior.sync_offsets[member]).map_err(crate::EngineError::Other)?;
+            let next = if picture_head && !coupled_head {
+                let source_delta = i128::from(new_source.0) - i128::from(old_source.0);
+                let programme_delta = source_delta as f64 / old_speed;
+                if !programme_delta.is_finite() || programme_delta.abs() > Tick::MAX.0 as f64 {
+                    return Err(bad(CMD, "Linked clip timing exceeds the supported range."));
+                }
+                // Match the existing six-decimal Legacy sync field, including
+                // its negative picture-slip sign. This never snaps source or
+                // record clocks; the exact baseline below holds their sum.
+                saved_precision(i128::from(sync.0) - programme_delta.round() as i128)?
+            } else if picture_head || sound_head {
+                sync.0.to_string()
+            } else {
+                let next = i64::try_from(i128::from(sync.0) + delta)
+                    .ok()
+                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
+                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
+                next.to_string()
+            };
+            if (picture_head || sound_head) && (delta != 0 || next != prior.sync_offsets[member]) {
+                let next_sync = link_tick(&next).map_err(crate::EngineError::Other)?;
+                let offset = i128::from(after.start.0) - i128::from(new_start.0) - i128::from(next_sync.0);
+                let offset = i64::try_from(offset)
+                    .ok()
+                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
+                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
+                let offset = offset.to_string();
+                if group.offsets[member] != offset {
+                    group.offsets.insert(member.clone(), offset);
+                    changed = true;
+                }
+            }
+            if group.sync_offsets[member] != next {
+                group.sync_offsets.insert(member.clone(), next);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        store(p, seq, &links)?;
+    }
+    Ok(())
+}
+
+/// Older readers can write identical files for a sound-head trim and a
+/// source slip/tail trim followed by a record move. The intended baseline/sync
+/// split differs, so geometry alone cannot repair either one. Report the facts
+/// without changing the project, dirty state, source file or immutable archive.
+pub(crate) fn saved_position_conflicts(p: &filmcraft_project::Project) -> Result<Vec<Value>> {
+    let sequences: Vec<_> = p.sequences().filter(|i| i.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|i| i.id).collect();
+    saved_sequence_conflicts_in(p, sequences)
+}
+
+pub(crate) fn saved_sequence_conflicts(p: &filmcraft_project::Project, sequence: ItemId) -> Result<Vec<Value>> {
+    if !p.item(sequence).ok_or(crate::EngineError::NoSequence)?.metadata.contains_key(COMPONENT_LINKS_KEY) {
+        return Ok(Vec::new());
+    }
+    saved_sequence_conflicts_in(p, vec![sequence])
+}
+
+fn saved_sequence_conflicts_in(p: &filmcraft_project::Project, sequences: Vec<ItemId>) -> Result<Vec<Value>> {
+    let mut conflicts = Vec::new();
+    for seq in sequences {
+        let links = state(p, seq)?;
+        let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+        for group in &links.groups {
+            let picture = group
+                .members
+                .iter()
+                .filter_map(|id| link_address(id).ok())
+                .filter_map(|id| q.find_item(ClipId(id)))
+                .find(|(track, _)| q.track(*track).is_some_and(|t| t.kind == TrackKind::Video))
+                .map(|(_, c)| c.start)
+                .ok_or_else(|| bad(CMD, "linked picture missing"))?;
+            for member in &group.members {
+                let (track, clip) = q.find_item(ClipId(link_address(member).map_err(|e| bad(CMD, e))?)).ok_or_else(|| bad(CMD, "linked clip missing"))?;
+                if q.track(track).is_none_or(|t| t.kind != TrackKind::Audio) {
+                    continue;
+                }
+                let baseline = link_tick(&group.offsets[member]).map_err(|e| bad(CMD, e))?;
+                let sync = link_tick(&group.sync_offsets[member]).map_err(|e| bad(CMD, e))?;
+                let expected = (i128::from(picture.0) + i128::from(baseline.0) + i128::from(sync.0)).max(0);
+                if (i128::from(clip.start.0) - expected).abs() <= 254016 {
+                    continue;
+                }
+                conflicts.push(json!({"sequence":seq.0,"clip":clip.id.0,"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
+                    "recordStartTicks":clip.start.0.to_string(),"expectedStartTicks":expected.to_string(),"baselineTicks":baseline.0.to_string(),"syncTicks":sync.0.to_string(),
+                    "message":"The saved linked sound position disagrees with its alignment. Review the alignment before editing this linked group."}));
+            }
+        }
+    }
+    Ok(conflicts)
+}
+
+/// Poema links bind the matching cut even when it is a J/L split at another
+/// record time. Ordinary projects keep FilmCraft's existing through-edit rule.
+pub(crate) fn roll_pairs(
+    project: &filmcraft_project::Project,
+    sequence: ItemId,
+    left: ClipId,
+    right: ClipId,
+    follow: bool,
+) -> Result<Option<Vec<(ClipId, ClipId)>>> {
+    if !follow {
+        return Ok(None);
+    }
+    let Some(links) = ComponentLinks::read(project, sequence).map_err(crate::EngineError::Other)? else { return Ok(None) };
+    let q = project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let (Some((_, l)), Some((_, r))) = (q.find_item(left), q.find_item(right)) else {
+        return Err(bad("timeline.roll", "The rolling cut is missing."));
+    };
+    let (Some(lg), Some(rg)) = (l.link, r.link) else {
+        return Ok(None);
+    };
+    let mut tracks = BTreeSet::new();
+    for group in links.groups.iter().filter(|g| g.native == lg.to_string() || g.native == rg.to_string()) {
+        for member in &group.members {
+            if let Some((track, _)) = q.find_item(ClipId(link_address(member).map_err(crate::EngineError::Other)?)) {
+                tracks.insert(track);
+            }
+        }
+    }
+    let mut pairs = vec![(left, right)];
+    for id in tracks {
+        let track = q.track(id).ok_or(crate::EngineError::NoSequence)?;
+        let cuts: Vec<_> = track.items.windows(2).filter(|w| w[0].link == Some(lg) && w[1].link == Some(rg) && w[0].end() == w[1].start).collect();
+        if cuts.is_empty() {
+            return Err(bad(
+                "timeline.roll",
+                format!("{} has no matching linked cut. Close its gap or turn linked selection off to roll only the chosen cut.", track.name),
+            ));
+        }
+        if cuts.len() != 1 {
+            return Err(bad(
+                "timeline.roll",
+                format!("{} has more than one matching linked cut on the same track. Choose the cut with linked selection off.", track.name),
+            ));
+        }
+        let pair = (cuts[0][0].id, cuts[0][1].id);
+        if !track.locked && !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    Ok(Some(pairs))
+}
+
 pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let intent: LinkIntent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     let clips = unique(intent.clips)?;

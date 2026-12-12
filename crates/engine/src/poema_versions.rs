@@ -726,6 +726,15 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     }
     let destination = live.item_mut(id).ok_or_else(|| bad(SELECT, "sequence missing"))?;
     destination.kind = selected.kind.clone();
+    // Canonical timing belongs to the selected graph, not the cut it replaces.
+    match selected.metadata.get(filmcraft_project::COMPONENT_LINKS_KEY) {
+        Some(raw) => {
+            destination.metadata.insert(filmcraft_project::COMPONENT_LINKS_KEY.into(), raw.clone());
+        }
+        None => {
+            destination.metadata.remove(filmcraft_project::COMPONENT_LINKS_KEY);
+        }
+    }
     let mut meta: Value =
         serde_json::from_str(selected.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad(SELECT, "archived editorial metadata missing"))?)
             .map_err(|e| bad(SELECT, e.to_string()))?;
@@ -799,6 +808,7 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             q.check().map_err(|e| bad(SELECT, e))?;
         }
     }
+    let link_conflicts = crate::poema_component_links::saved_sequence_conflicts(&live, id)?;
     if live == *s.project {
         return Ok(json!({"protocol":1,"version":version,"changed":false,"revision":s.revision}));
     }
@@ -814,7 +824,11 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     )?;
     s.sequence_history = history;
     s.fix_state();
-    Ok(json!({"protocol":1,"version":version,"changed":true,"native":result}))
+    let mut reply = json!({"protocol":1,"version":version,"changed":true,"native":result});
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
+    }
+    Ok(reply)
 }
 /// A legacy transfer supplies only an engine-created scoped preview. Reserve
 /// holes from the imported floor, never overwrite an existing native version,

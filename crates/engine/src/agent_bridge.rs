@@ -382,7 +382,7 @@ pub(crate) fn commit_archived(
     state: crate::EditorState,
     results: Vec<Value>,
 ) -> Result<Value> {
-    s.edit(label, |p, st| {
+    s.edit_snapshot(label, |p, st| {
         *p = (*project).clone();
         *st = state;
         Ok(())

@@ -151,9 +151,9 @@ fn trim_linked_audio(q: &mut Sequence, links: &mut ComponentLinks, ctx: &LinkedT
                 group.sync_offsets.insert(member.clone(), next_sync.0.to_string());
                 group.offsets.insert(
                     member.clone(),
-                    tick(six(i128::from(ctx.anchors.get(&audio).copied().unwrap_or(bed.start).0) - i128::from(start.0) - i128::from(next_sync.0)))?
-                        .0
-                        .to_string(),
+                    // Sync keeps Legacy's six decimals; the compensating native
+                    // baseline keeps the exact parked address through carry.
+                    tick(i128::from(ctx.anchors.get(&audio).copied().unwrap_or(bed.start).0) - i128::from(start.0) - i128::from(next_sync.0))?.0.to_string(),
                 );
             }
         }
@@ -314,7 +314,7 @@ fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value>
         let host_start = q.find_item(host).ok_or_else(|| bad(CMD, "linked picture missing"))?.1.start;
         let key = target.0.to_string();
         let sync = link_tick(group.sync_offsets.get(&key).ok_or_else(|| bad(CMD, "sync intent missing"))?).map_err(|e| bad(CMD, e))?;
-        group.offsets.insert(key, tick(six(i128::from(start.0) - i128::from(host_start.0) - i128::from(sync.0)))?.0.to_string());
+        group.offsets.insert(key, tick(i128::from(start.0) - i128::from(host_start.0) - i128::from(sync.0))?.0.to_string());
     }
     set_span(q.find_item_mut(target).ok_or_else(|| bad(CMD, "trim component missing"))?.1, sin, sout, duration)?;
     q.find_item_mut(target).ok_or_else(|| bad(CMD, "trim component missing"))?.1.start = start;

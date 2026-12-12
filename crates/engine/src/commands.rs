@@ -874,6 +874,16 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
     pairs
 }
 
+/// Checked matching-cut selection, shared by the command, mouse preview and
+/// keyboard/trim monitor. Poema's split-cut rule is scoped to canonical links.
+pub(crate) fn checked_roll_pairs(s: &Session, left: ClipId, right: ClipId, follow: bool) -> Result<Vec<(ClipId, ClipId)>> {
+    let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    match crate::poema_component_links::roll_pairs(&s.project, seq, left, right, follow)? {
+        Some(pairs) => Ok(pairs),
+        None => Ok(linked_roll_pairs(s.active_sequence().ok_or(EngineError::NoSequence)?, left, right, follow)),
+    }
+}
+
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
 pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
@@ -1013,7 +1023,7 @@ pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Resu
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    clamp_roll_linked(q, &linked_roll_pairs(q, left, right, s.state.linked_selection), delta, &mut ctx)
+    clamp_roll_linked(q, &checked_roll_pairs(s, left, right, s.state.linked_selection)?, delta, &mut ctx)
 }
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
@@ -3631,8 +3641,8 @@ fn build() -> Vec<CommandSpec> {
             // `followLinks: false` rolls only this pair; the default clamps linked cuts together.
             let follow = s.state.linked_selection && p.get("followLinks").and_then(Value::as_bool).unwrap_or(true);
             let human = !s.agent_bridge.staging;
+            let pairs = checked_roll_pairs(s, l, r, follow)?;
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
-                let pairs = linked_roll_pairs(q, l, r, follow);
                 let protection = crate::poema_human_trim::capture_gesture(q, &pairs.iter().flat_map(|(l, r)| [*l, *r]).collect::<Vec<_>>(), human);
                 let linked = pairs.len() > 1;
                 let d = clamp_roll_linked(q, &pairs, d, ctx)?;
@@ -5607,6 +5617,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     }
+    let link_conflicts = crate::poema_component_links::saved_position_conflicts(&loaded.project)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project_owned(s, loaded.project, Some(path.to_string()), true, lease.clone());
@@ -5624,7 +5635,11 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    let mut reply = json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing});
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
+    }
+    Ok(reply)
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
@@ -5639,6 +5654,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     crate::project_owner::platform(&loaded.project)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
+    let link_conflicts = crate::poema_component_links::saved_position_conflicts(&loaded.project)?;
     install_project_owned(s, loaded.project, c.meta.project_path.clone(), false, lease);
     s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(seq) = s.state.active_sequence {
@@ -5663,7 +5679,11 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    let mut reply = json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision});
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
+    }
+    Ok(reply)
 }
 
 /// Where auto-saves of the current project go.
