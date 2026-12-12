@@ -102,8 +102,8 @@ fn address(project: &Project, sequence: ItemId) -> Option<(String, String)> {
 }
 fn verb(s: &Session, command: &str, p: &Value) -> Option<HumanIntent> {
     let verb = match command {
-        "edit.undo" => "undo",
-        "edit.redo" => "redo",
+        "edit.undo" | "agent.undo" => "undo",
+        "edit.redo" | "agent.redo" => "redo",
         "timeline.trim" => {
             if p["edge"].as_str() == Some("in") {
                 "trim_head"
@@ -164,6 +164,17 @@ pub(crate) fn opening(s: &Session, command: &str, p: &Value) -> Option<Opening> 
 fn fingerprint(p: &Project) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(crate::native_document::project_bytes(p)?)))
 }
+fn ancestor(c: &filmcraft_project::TrackItem, old: &BTreeMap<String, ClipId>, parents: &BTreeMap<String, String>) -> Option<ClipId> {
+    let mut cursor = c.identity.as_ref()?.parent.as_ref()?;
+    let mut visited = BTreeSet::new();
+    while visited.insert(cursor) {
+        if let Some(id) = old.get(cursor) {
+            return Some(*id);
+        }
+        cursor = parents.get(cursor)?;
+    }
+    None
+}
 impl Opening {
     pub(crate) fn finish(self, s: &Session, command: &str) -> Result<Option<Receipt>> {
         let before = self.before;
@@ -182,6 +193,7 @@ impl Opening {
         let b: BTreeMap<_, _> = new.all_tracks().flat_map(|t| t.items.iter().map(move |c| (c.id, (t.id, c)))).collect();
         let direct: BTreeSet<_> = self.intent.direct.iter().copied().map(ClipId).collect();
         let aliases: BTreeMap<_, _> = a.iter().filter_map(|(id, (_, c))| Some((c.identity.as_ref()?.id.clone(), *id))).collect();
+        let parents: BTreeMap<_, _> = b.values().filter_map(|(_, c)| Some((c.identity.as_ref()?.id.clone(), c.identity.as_ref()?.parent.clone()?))).collect();
         let mut direct_before = BTreeSet::new();
         let mut direct_after = BTreeSet::new();
         for (id, (track, c)) in &a {
@@ -204,10 +216,10 @@ impl Opening {
         }
         for (id, (_, c)) in &b {
             if !a.contains_key(id) {
-                if self.intent.verb == "blade"
-                    && let Some(parent) = c.identity.as_ref().and_then(|i| i.parent.as_ref()).and_then(|alias| aliases.get(alias))
+                if let Some(parent) = ancestor(c, &aliases, &parents)
+                    && direct_before.contains(&parent)
                 {
-                    direct_before.insert(*parent);
+                    direct_before.insert(parent);
                     direct_after.insert(*id);
                 } else if self.intent.verb == "insert" {
                     direct_after.insert(*id);
@@ -432,11 +444,17 @@ mod tests {
         );
         assert_eq!(s.project, before);
         assert!(events.try_recv().is_err());
-        s.execute("agent.commitPreview", json!({"token":ticket["token"],"preview":p["preview"]})).unwrap();
+        let committed = s.execute("agent.commitPreview", json!({"token":ticket["token"],"preview":p["preview"]})).unwrap();
         let row = events.try_recv().unwrap();
         assert_eq!(row["finishGesture"]["command"], "agent.commitPreview");
         assert_eq!(row["finishGesture"]["verb"], "trim_tail");
         assert_eq!(row["finishGesture"]["beforeClips"], json!([clip.0.to_string()]));
+        let ticket = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.undo", json!({"token":ticket["token"],"commit":committed["commit"]})).unwrap();
+        assert_eq!(events.try_recv().unwrap()["finishGesture"]["kind"], "undo");
+        let ticket = s.execute("agent.snapshot", json!({})).unwrap();
+        s.execute("agent.redo", json!({"token":ticket["token"],"commit":committed["commit"]})).unwrap();
+        assert_eq!(events.try_recv().unwrap()["finishGesture"]["kind"], "redo");
         let ticket = s.execute("agent.snapshot", json!({})).unwrap();
         let p = s
             .execute(
@@ -463,5 +481,39 @@ mod tests {
         Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().program_extent = None;
         s.execute("timeline.trim", json!({"clip":clip.0,"edge":"out","deltaFrames":-1})).unwrap();
         assert!(events.try_recv().unwrap().get("finishGesture").is_none());
+    }
+    #[test]
+    fn an_insert_move_retains_every_source_fragment_in_its_exact_gesture_facts() {
+        let Some((mut s, _dir, seq, _)) = fixture(FrameRate::FPS_24) else { return };
+        let rate = FrameRate::FPS_24;
+        let source = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+        let mut bed = Arc::make_mut(&mut s.project)
+            .make_track_item(source, TrackKind::Audio, filmcraft_time::Tick::ZERO, TimeRange::new(filmcraft_time::Tick::ZERO, rate.tick_of(192)), rate)
+            .unwrap();
+        bed.effects.clear();
+        bed.link = None;
+        bed.identity = Some(Box::new(ClipIdentity {
+            id: "finish_bed".into(),
+            parent: None,
+            protection: None,
+            annotations: BTreeMap::new(),
+            handoff_offset: filmcraft_time::Tick::ZERO,
+            handoff_spans: Vec::new(),
+        }));
+        let bed_id = bed.id;
+        Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0].items.push(bed);
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[3].id;
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        s.execute("timeline.move", json!({"moves":[{"clip":clip.0,"track":"V1","time":rate.tick_of(48).0}],"insert":true,"linked":false})).unwrap();
+        let event = events.try_recv().unwrap();
+        let descriptor = &event["finishGesture"];
+        let mut expected_before = vec![clip.0.to_string(), bed_id.0.to_string()];
+        expected_before.sort_by_key(|s| s.parse::<u64>().unwrap());
+        assert_eq!(descriptor["beforeClips"], json!(expected_before));
+        let mut expected_after: Vec<_> = s.active_sequence().unwrap().audio_tracks[0].items.iter().map(|c| c.id.0.to_string()).collect();
+        assert!(expected_after.len() > 1);
+        expected_after.push(clip.0.to_string());
+        expected_after.sort_by_key(|s| s.parse::<u64>().unwrap());
+        assert_eq!(descriptor["afterClips"], json!(expected_after));
     }
 }
