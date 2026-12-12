@@ -1340,7 +1340,7 @@ fn an_earlier_range_carries_an_intact_ambiguous_pair_without_rebuilding_its_regi
             assert_eq!(*after.sequence(seq).unwrap().find_item(id).unwrap().1, expected);
         }
         assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
-        assert_eq!(s.history.undo.len(), depth+1);
+        assert_eq!(s.history.undo.len(), depth + 1);
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
         s.execute("edit.redo", json!({})).unwrap();
