@@ -120,7 +120,13 @@ fn verb(s: &Session, command: &str, p: &Value) -> Option<HumanIntent> {
         "timeline.delete" => "remove",
         "edit.rippleDelete" => "ripple_delete",
         "edit.clear" => "lift",
-        "agent.commitPreview" => return crate::agent_preview::human_intent(s, p),
+        "agent.commitPreview" => {
+            if let Some(intent) = crate::agent_preview::human_intent(s, p) {
+                return Some(intent);
+            }
+            "publication"
+        }
+        "agent.apply" => "publication",
         v if v.starts_with("timeline.nudge") => "move",
         v if v.starts_with("timeline.slip") => "slip",
         v if v.starts_with("timeline.slide") => "slide",
@@ -157,6 +163,7 @@ pub(crate) fn opening(s: &Session, command: &str, p: &Value) -> Option<Opening> 
     let kind = match intent.verb.as_str() {
         "undo" => "undo",
         "redo" => "redo",
+        "publication" => "publication",
         _ => "edit",
     };
     Some(Opening { before, intent, kind })
@@ -179,6 +186,9 @@ impl Opening {
     pub(crate) fn finish(self, s: &Session, command: &str) -> Result<Option<Receipt>> {
         let before = self.before;
         let mut after = Frozen::capture(s);
+        if self.kind == "publication" {
+            return publication_receipt(s, command, before, after);
+        }
         let Some(sequence) = before.state.active_sequence else { return Ok(None) };
         if let Some(scope) = self.intent.sequence {
             after.state.active_sequence = Some(ItemId(scope));
@@ -252,6 +262,38 @@ impl Opening {
             after_hash,
         }))
     }
+}
+fn publication_receipt(s: &Session, command: &str, before: Frozen, mut after: Frozen) -> Result<Option<Receipt>> {
+    let selected = after
+        .state
+        .active_sequence
+        .filter(|id| address(&after.project, *id).is_some())
+        .or_else(|| after.project.sequences().find(|i| address(&after.project, i.id).is_some()).map(|i| i.id));
+    let Some(sequence) = selected else { return Ok(None) };
+    after.state.active_sequence = Some(sequence);
+    let Some((project_id, sequence_id)) = address(&after.project, sequence) else { return Ok(None) };
+    let before_hash = fingerprint(&before.project)?;
+    let after_hash = fingerprint(&after.project)?;
+    if before_hash == after_hash {
+        return Ok(None);
+    }
+    Ok(Some(Receipt {
+        ordinal: 0,
+        id: s.agent_bridge.owner.clone(),
+        command: command.into(),
+        kind: "publication".into(),
+        verb: "publication".into(),
+        sequence,
+        project_id,
+        sequence_id,
+        at_ms: SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok()).unwrap_or(0),
+        before,
+        after,
+        direct_before: Vec::new(),
+        direct_after: Vec::new(),
+        before_hash,
+        after_hash,
+    }))
 }
 impl Receipt {
     pub(crate) fn descriptor(&self) -> Value {
@@ -427,9 +469,15 @@ mod tests {
         .unwrap();
         let event = events.try_recv().unwrap();
         assert!(event.get("finishGesture").is_none());
+        assert_eq!(event["finishPublication"]["kind"], "publication");
         assert!(event.get("finishCaptureError").is_none());
+        let proof = s.execute("poema.finishGesture", json!({"ordinal":event["finishPublication"]["ordinal"],"side":"before"})).unwrap();
+        assert_eq!(proof["editable"], false);
+        assert_eq!(proof["receipt"]["kind"], "publication");
         assert!(events.try_recv().is_err());
-        assert!(s.execute("poema.finishJournal", json!({"after":"0"})).unwrap()["receipts"].as_array().unwrap().is_empty());
+        let facts = s.execute("poema.finishJournal", json!({"after":"0"})).unwrap();
+        assert!(facts["receipts"].as_array().unwrap().is_empty());
+        assert_eq!(facts["publications"].as_array().unwrap().len(), 1);
     }
     #[test]
     fn human_preview_intent_is_frozen_before_commit_and_unlabelled_previews_stay_agent_edits() {

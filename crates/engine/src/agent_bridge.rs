@@ -70,7 +70,7 @@ impl CommandJournal {
             return Err(bad("poema.finishJournal", "Earlier native gesture facts expired. Capture cannot reconstruct them exactly."));
         }
         Ok(
-            json!({"protocol":1,"cursor":state.ordinal.to_string(),"floor":state.finish_floor.to_string(),"receipts":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project).map(|r|r.descriptor()).collect::<Vec<_>>()}),
+            json!({"protocol":1,"cursor":state.ordinal.to_string(),"floor":state.finish_floor.to_string(),"receipts":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project&&r.kind!="publication").map(|r|r.descriptor()).collect::<Vec<_>>(),"publications":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project&&r.kind=="publication").map(|r|r.descriptor()).collect::<Vec<_>>()}),
         )
     }
     pub(crate) fn finish_receipt(&self, ordinal: u64) -> Result<crate::poema_finish_records::Receipt> {
@@ -101,7 +101,8 @@ impl CommandJournal {
         if let Some(mut receipt) = receipt {
             receipt.ordinal = next;
             receipt.id = format!("{}:{next}", receipt.id);
-            event["finishGesture"] = receipt.descriptor();
+            let field = if receipt.kind == "publication" { "finishPublication" } else { "finishGesture" };
+            event[field] = receipt.descriptor();
             state.finish.push_back(receipt);
             if state.finish.len() > 256
                 && let Some(dropped) = state.finish.pop_front()
