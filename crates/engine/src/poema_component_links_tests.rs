@@ -445,7 +445,7 @@ fn moving_a_whole_linked_pair_keeps_original_sync_and_ordinary_projects_keep_no_
     }
 }
 
-fn stale_saved_sync_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (Session, filmcraft_project::ItemId, ClipId, Vec<u8>) {
+pub(super) fn stale_saved_sync_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (Session, filmcraft_project::ItemId, ClipId, Vec<u8>) {
     use filmcraft_project::{SequenceHistory, SequenceVersion};
     let (mut s, seq, _video, audio) = delete_fixture(rate, nominal);
     let a = audio[4];
@@ -1151,21 +1151,26 @@ fn split_rolls_carry_all_matching_tracks_at_the_smallest_limit_and_refuse_a_gap_
 }
 
 #[test]
-fn ambiguous_saved_alignment_cannot_be_silently_carried_by_an_ordinary_edit() {
+fn ambiguous_saved_alignment_carries_record_edits_without_inventing_registration() {
     let rate = filmcraft_time::FrameRate::FPS_24;
     let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, 24);
     let before = s.project.clone();
+    let links = ComponentLinks::read(&before, seq).unwrap();
     let depth = s.history.undo.len();
-    let error = s
-        .edit("Synthetic implicit carry", |p, _| {
-            let c = p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1;
-            c.start -= rate.tick_of(1);
-            Ok(())
-        })
-        .unwrap_err();
-    assert!(error.to_string().contains("saved alignment conflict"));
+    s.edit("Synthetic recorded move", |p, _| {
+        p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start -= rate.tick_of(1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(ComponentLinks::read(&s.project, seq).unwrap(), links);
+    assert_eq!(s.project.sequence(seq).unwrap().find_item(a).unwrap().1.start, before.sequence(seq).unwrap().find_item(a).unwrap().1.start - rate.tick_of(1));
+    assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+    assert_eq!(s.history.undo.len(), depth + 1);
+    let after = s.project.clone();
+    s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project, before);
-    assert_eq!(s.history.undo.len(), depth);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
 }
 
 #[test]
@@ -1231,5 +1236,54 @@ fn retimed_pair_source_edits_keep_exact_registration_and_one_undo_redo() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_redo_and_reopen() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, nominal);
+        let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        let member = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+        let v = member.members.iter().map(|v| ClipId(v.parse().unwrap())).find(|id| *id != a).unwrap();
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        s.edit("Carry saved pair", |p, _| {
+            for id in [v, a] {
+                p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap().1.start += rate.tick_of(5);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ComponentLinks::read(&s.project, seq).unwrap().unwrap(), links);
+        for id in [v, a] {
+            let mut expected = before.sequence(seq).unwrap().find_item(id).unwrap().1.clone();
+            expected.start += rate.tick_of(5);
+            assert_eq!(*s.project.sequence(seq).unwrap().find_item(id).unwrap().1, expected);
+        }
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let after = s.project.clone();
+        assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+        let bytes = filmcraft_format::try_encode_with_history(&s.project, None, Some(&s.sequence_history), false).unwrap();
+        let loaded = filmcraft_format::decode(&bytes).unwrap();
+        assert_eq!(loaded.project, *after);
+        assert_eq!(loaded.history, *s.sequence_history);
+        assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
+        let frozen = s.project.clone();
+        let depth = s.history.undo.len();
+        let err = s.execute("timeline.slip", json!({"clip":v.0,"deltaFrames":1})).unwrap_err();
+        assert!(err.to_string().contains("Register this linked pair"));
+        assert_eq!(s.project, frozen);
+        assert_eq!(s.history.undo.len(), depth);
+        s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":member.id,"syncOffsets":{a.0.to_string():"0"},"provenance":member.provenance}))
+            .unwrap();
+        assert!(crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, frozen);
     }
 }

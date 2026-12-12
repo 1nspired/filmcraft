@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub(super) const TAG: &str = "filmcraft.project+poema (requires Poema extension support)";
 // v11 belongs to the separately held film-format work. Do not admit its state
 // without that implementation/proof merely because this build supports v12.
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 96;
 const MANAGED_BYTES: usize = 4 * 1024 * 1024;
@@ -78,6 +78,9 @@ fn error(s: impl Into<String>) -> FormatError {
 }
 fn has_walk(project: &Project) -> bool {
     project.items.values().any(|i| i.metadata.contains_key("poema.walk.v1"))
+}
+fn has_unresolved_timing(project: &Project) -> bool {
+    project.items.values().any(|i| i.metadata.contains_key(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY))
 }
 fn has_camera_program(project: &Project) -> bool {
     project.items.values().any(|i| i.metadata.contains_key("poema.cameraProgram.v1"))
@@ -206,8 +209,10 @@ pub(super) fn encode(project: &Project, view: Option<&ProjectView>, history: Opt
     }
     let history = history.cloned().unwrap_or_default();
     if !state.is_empty() || !history.is_empty() {
-        let version = if has_camera_program(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_camera_program(&v.snapshot)) {
-            VERSION
+        let version = if has_unresolved_timing(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_unresolved_timing(&v.snapshot)) {
+            15
+        } else if has_camera_program(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_camera_program(&v.snapshot)) {
+            14
         } else if has_walk(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_walk(&v.snapshot)) {
             13
         } else if has_audio_sync(project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_audio_sync(&v.snapshot)) {
@@ -313,6 +318,11 @@ fn from_value(mut envelope: Value, found: u32, old: bool) -> Result<Loaded, Form
         && (has_camera_program(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_camera_program(&v.snapshot)))
     {
         return Err(error("native camera-program relationships require Poema extension version 14"));
+    }
+    if extension_version < 15
+        && (has_unresolved_timing(&loaded.project) || history.versions.values().flat_map(|v| v.values()).any(|v| has_unresolved_timing(&v.snapshot)))
+    {
+        return Err(error("unresolved linked timing requires Poema extension version 15"));
     }
     filmcraft_project::validate_walk_state(&loaded.project).map_err(error)?;
     filmcraft_project::validate_audio_sync_state(&loaded.project).map_err(error)?;

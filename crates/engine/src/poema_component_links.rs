@@ -134,30 +134,30 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     };
     let old_groups: BTreeMap<_, _> = old.groups.iter().map(|g| (g.native.clone(), g)).collect();
     let unresolved: BTreeSet<String> = saved_sequence_conflicts(before, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
+    let mut marks = filmcraft_project::link_timing_marks(p, seq).map_err(crate::EngineError::Other)?;
     let mut changed = false;
     for group in &mut links.groups {
         let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
-        // An explicit Poema command registered its new relationship itself.
-        // Do not derive another intent over that already checked registration.
+        if unresolved.contains(&prior.id) {
+            let source_changed = group.members.iter().any(|member| {
+                let Ok(id) = link_address(member) else { return true };
+                match (old_q.find_item(ClipId(id)), q.find_item(ClipId(id))) {
+                    (Some((_, o)), Some((_, n))) => {
+                        (o.item, o.source_in, o.duration, o.source_end_offset, o.speed) != (n.item, n.source_in, n.duration, n.source_end_offset, n.speed)
+                    }
+                    _ => true,
+                }
+            });
+            if source_changed || group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
+                return Err(bad(CMD, "Register this linked pair's sync before changing its source window."));
+            }
+            marks.insert(group.native.clone());
+            continue; // Actual record geometry carries; neither saved reading is chosen.
+        }
+        // Explicit registered commands bypass inference; other proved commands
+        // retain their existing registration when it was already updated.
         if group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
             continue;
-        }
-        // A saved mismatch does not reveal whether an older editor moved a
-        // clip or trimmed its head. Ordinary edits may not silently carry it
-        // back to an inferred address. Explicit re-link/sync registration above
-        // is the only way to choose that relationship.
-        let geometry_changed = group.members.iter().any(|member| {
-            let Ok(id) = link_address(member) else { return true };
-            match (old_q.find_item(ClipId(id)), q.find_item(ClipId(id))) {
-                (Some((ot, o)), Some((nt, n))) => {
-                    (ot, o.item, o.start, o.duration, o.source_in, o.source_end_offset, o.speed)
-                        != (nt, n.item, n.start, n.duration, n.source_in, n.source_end_offset, n.speed)
-                }
-                _ => true,
-            }
-        });
-        if geometry_changed && unresolved.contains(&prior.id) {
-            return Err(bad(CMD, "This linked sound has a saved alignment conflict. Review its sync offset or unlink it before editing the pair."));
         }
         let (Some(old_picture), Some(new_picture)) = (picture(old_q, prior), picture(q, group)) else { continue };
         let (old_start, old_source, old_speed, old_item) = old_picture;
@@ -236,6 +236,8 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     if changed {
         store(p, seq, &links)?;
     }
+    marks.retain(|id| links.groups.iter().any(|g| &g.native == id));
+    store_marks(p, seq, &marks)?;
     Ok(())
 }
 
@@ -260,6 +262,7 @@ fn saved_sequence_conflicts_in(p: &filmcraft_project::Project, sequences: Vec<It
     for seq in sequences {
         let links = state(p, seq)?;
         let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+        let marks = filmcraft_project::link_timing_marks(p, seq).map_err(crate::EngineError::Other)?;
         for group in &links.groups {
             let picture = group
                 .members
@@ -277,12 +280,12 @@ fn saved_sequence_conflicts_in(p: &filmcraft_project::Project, sequences: Vec<It
                 let baseline = link_tick(&group.offsets[member]).map_err(|e| bad(CMD, e))?;
                 let sync = link_tick(&group.sync_offsets[member]).map_err(|e| bad(CMD, e))?;
                 let expected = (i128::from(picture.0) + i128::from(baseline.0) + i128::from(sync.0)).max(0);
-                if (i128::from(clip.start.0) - expected).abs() <= 254016 {
+                if !marks.contains(&group.native) && (i128::from(clip.start.0) - expected).abs() <= 254016 {
                     continue;
                 }
-                conflicts.push(json!({"sequence":seq.0,"clip":clip.id.0,"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
+                conflicts.push(json!({"sequence":seq.0.to_string(),"clip":clip.id.0.to_string(),"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
                     "recordStartTicks":clip.start.0.to_string(),"expectedStartTicks":expected.to_string(),"baselineTicks":baseline.0.to_string(),"syncTicks":sync.0.to_string(),
-                    "message":"The saved linked sound position disagrees with its alignment. Review the alignment before editing this linked group."}));
+                    "message":"This linked pair has unresolved saved timing. Its positions are retained until sync is explicitly registered."}));
             }
         }
     }
@@ -348,7 +351,7 @@ pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "need at least two components"));
     }
     let seq = s.state.active_sequence.ok_or(crate::EngineError::NoSequence)?;
-    s.edit("Link components", move |p, _| {
+    s.edit_snapshot("Link components", move |p, _| {
         let mut state = state(p, seq)?;
         let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
         let mut groups = vec![];
@@ -419,6 +422,9 @@ pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {
             q.find_item_mut(ClipId(*id)).ok_or_else(|| bad(CMD, "component disappeared"))?.1.link = Some(native);
         }
         store(p, seq, &state)?;
+        let mut marks = filmcraft_project::link_timing_marks(p, seq).map_err(crate::EngineError::Other)?;
+        marks.retain(|id| id != &native.to_string() && !old.contains(id));
+        store_marks(p, seq, &marks)?;
         Ok(json!({"link":native,"id":group.id,"members":members}))
     })
 }
@@ -457,4 +463,41 @@ pub(crate) fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
         store(p, seq, &state)?;
         Ok(json!({"changed":changed}))
     })
+}
+
+pub(crate) fn store_marks(p: &mut filmcraft_project::Project, seq: ItemId, marks: &BTreeSet<String>) -> Result<()> {
+    let item = p.item_mut(seq).ok_or(crate::EngineError::NoSequence)?;
+    if marks.is_empty() {
+        item.metadata.remove(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY);
+    } else {
+        item.metadata.insert(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY.into(), json!({"schema":1,"groups":marks}).to_string());
+    }
+    Ok(())
+}
+/// A temporary transport vector, not a reconstructed baseline or sync intent.
+pub(crate) fn observed_offsets(p: &filmcraft_project::Project, seq: ItemId) -> Result<BTreeMap<ClipId, Tick>> {
+    let conflicts = saved_sequence_conflicts(p, seq)?;
+    let ids: BTreeSet<_> = conflicts.iter().filter_map(|v| v["group"].as_str()).collect();
+    let Some(links) = ComponentLinks::read(p, seq).map_err(crate::EngineError::Other)? else { return Ok(BTreeMap::new()) };
+    let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    let mut out = BTreeMap::new();
+    for g in links.groups.iter().filter(|g| ids.contains(g.id.as_str())) {
+        let picture = g
+            .members
+            .iter()
+            .filter_map(|v| link_address(v).ok())
+            .filter_map(|v| q.find_item(ClipId(v)))
+            .find(|(t, _)| q.track(*t).is_some_and(|t| t.kind == TrackKind::Video))
+            .ok_or_else(|| bad(CMD, "linked picture missing"))?
+            .1
+            .start;
+        for member in &g.members {
+            let id = ClipId(link_address(member).map_err(crate::EngineError::Other)?);
+            let (track, c) = q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing"))?;
+            if q.track(track).is_some_and(|t| t.kind == TrackKind::Audio) {
+                out.insert(id, c.start - picture);
+            }
+        }
+    }
+    Ok(out)
 }

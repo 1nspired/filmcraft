@@ -13,6 +13,13 @@ The existing audio-audition hostile future-version input advances v14 to v15;
 every refusal assertion stays unchanged. A separate codec test preserves
 current and archived-only camera bindings and rejects a v13 downgrade.
 
+Unresolved linked timing uses extension **v15** only when current or archived
+state contains `poema.linkTimingAmbiguous.v1`. That bounded sequence metadata
+retains unresolved group ids through movement and zero clamps; baseline and sync
+are not reconstructed. Only explicit re-link/sync registration removes a live
+mark. Ordinary files retain their prior format/version. Older readers refuse
+v15; upstream schema numbers and craft-libs are unchanged.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.

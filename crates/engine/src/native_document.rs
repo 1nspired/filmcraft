@@ -80,6 +80,10 @@ pub(crate) fn read(s: &mut Session, _: &Value) -> Result<Value> {
     let sequence = s.state.active_sequence;
     let token = crate::agent_bridge::read_token(s, sequence)?;
     let mut reply = json!({"protocol":1,"encoding":"filmcraft-project-decimal-v1","token":token,"revision":s.revision.to_string(),"activeSequence":sequence.map(|s|s.0.to_string()),"project":project,"geometry":geometry});
+    let unresolved = crate::poema_component_links::saved_position_conflicts(&s.project)?;
+    if !unresolved.is_empty() {
+        reply["linkTimingUnresolved"] = json!(unresolved);
+    }
     if !s.sequence_history.is_empty() {
         reply["history"] = crate::poema_versions::summary(s)?;
     }
