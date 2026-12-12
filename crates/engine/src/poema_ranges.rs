@@ -235,7 +235,8 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
                         // clear_track_range strips physical links before
                         // rebuilding fragments. Restore this intact group's
                         // old physical membership, never a new registration.
-                        q.find_item_mut(ClipId(id)).unwrap().1.link = original.find_item(ClipId(id)).unwrap().1.link;
+                        let physical = original.find_item(ClipId(id)).ok_or_else(|| bad(CMD, "carried linked component is missing"))?.1.link;
+                        q.find_item_mut(ClipId(id)).ok_or_else(|| bad(CMD, "carried linked component disappeared"))?.1.link = physical;
                     }
                 }
                 links.groups.push(old);

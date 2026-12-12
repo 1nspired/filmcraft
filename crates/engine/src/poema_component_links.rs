@@ -148,7 +148,14 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                     _ => true,
                 }
             });
-            if source_changed || group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
+            // Explicit unlink and checked deletion may remove members. The
+            // surviving members keep their own exact saved fields; comparing
+            // complete map cardinality would turn unlink into a refusal.
+            let registration_changed = group
+                .members
+                .iter()
+                .any(|member| group.offsets.get(member) != prior.offsets.get(member) || group.sync_offsets.get(member) != prior.sync_offsets.get(member));
+            if source_changed || registration_changed {
                 return Err(bad(CMD, "Register this linked pair's sync or unlink it before changing its source window."));
             }
             marks.insert(group.native.clone());

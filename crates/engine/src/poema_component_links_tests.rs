@@ -1347,3 +1347,44 @@ fn an_earlier_range_carries_an_intact_ambiguous_pair_without_rebuilding_its_regi
         assert_eq!(s.project, after);
     }
 }
+
+#[test]
+fn unlinking_one_sound_of_an_ambiguous_group_keeps_survivors_registered_and_flagged() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, nominal);
+        let mut p = (*s.project).clone();
+        let mut links = ComponentLinks::read(&p, seq).unwrap().unwrap();
+        let group = links.groups.iter_mut().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+        let original_group = group.clone();
+        let q = p.sequence(seq).unwrap();
+        let extra = q.audio_tracks[1].items[0].clone();
+        let picture = group
+            .members
+            .iter()
+            .filter_map(|id| q.find_item(ClipId(id.parse().unwrap())))
+            .find(|(t, _)| q.track(*t).unwrap().kind == filmcraft_project::TrackKind::Video)
+            .unwrap()
+            .1;
+        group.members.push(extra.id.0.to_string());
+        group.offsets.insert(extra.id.0.to_string(), (extra.start - picture.start).0.to_string());
+        group.sync_offsets.insert(extra.id.0.to_string(), "0".into());
+        p.sequence_mut(seq).unwrap().find_item_mut(extra.id).unwrap().1.link = Some(group.native.parse().unwrap());
+        p.item_mut(seq).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+        crate::poema_component_links::store_marks(&mut p, seq, &std::collections::BTreeSet::from([original_group.native.clone()])).unwrap();
+        ComponentLinks::read(&p, seq).unwrap().unwrap().check(p.sequence(seq).unwrap()).unwrap();
+        s.project = Arc::new(p);
+        let before = s.project.clone();
+        let depth = s.history.undo.len();
+        s.execute("poema.unlinkComponents", json!({"clips":[extra.id.0]})).unwrap();
+        let after = s.project.clone();
+        assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap().groups.iter().find(|g| g.native == original_group.native), Some(&original_group));
+        assert_eq!(after.sequence(seq).unwrap().find_item(extra.id).unwrap().1.link, None);
+        assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+        assert_eq!(s.history.undo.len(), depth + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.project, after);
+    }
+}
