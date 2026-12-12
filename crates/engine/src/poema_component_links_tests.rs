@@ -914,11 +914,18 @@ fn canonical_split_rolls_follow_the_unique_partner_and_share_limits_undo_and_red
                             }
                             if limited {
                                 let chosen = if from_sound { video[4] } else { audio[4] };
-                                let c = q.find_item_mut(chosen).unwrap().1;
                                 if direction > 0 {
-                                    c.duration = frame + frame;
+                                    q.find_item_mut(chosen).unwrap().1.duration = frame + frame;
                                 } else {
-                                    c.source_in = frame;
+                                    // Generated media permits negative source clocks;
+                                    // use real clip room: at least one frame remains.
+                                    let chosen_left = if from_sound { video[3] } else { audio[3] };
+                                    let end = {
+                                        let c = q.find_item_mut(chosen_left).unwrap().1;
+                                        c.duration = frame + frame;
+                                        c.end()
+                                    };
+                                    q.find_item_mut(chosen).unwrap().1.start = end;
                                 }
                             }
                             s.project = Arc::new(project);
@@ -1028,4 +1035,135 @@ fn ordinary_split_rolls_keep_the_existing_rule_and_locked_partners_remain_skippe
             }
         }
     }
+}
+
+#[test]
+fn split_rolls_carry_all_matching_tracks_at_the_smallest_limit_and_refuse_a_gap_atomically() {
+    use filmcraft_project::{Track, TrackId, TrackKind};
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for selected in 0..3 {
+            for direction in [-1, 1] {
+                for limited in [false, true] {
+                    let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                    let mut p = (*s.project).clone();
+                    let track_id = TrackId(p.alloc_id());
+                    let extra_l = ClipId(p.alloc_id());
+                    let extra_r = ClipId(p.alloc_id());
+                    let q = p.sequence_mut(seq).unwrap();
+                    for track in q.all_tracks_mut() {
+                        for clip in &mut track.items {
+                            clip.source_in = rate.tick_of(2 * nominal);
+                        }
+                    }
+                    let mut l = q.find_item(audio[3]).unwrap().1.clone();
+                    let mut r = q.find_item(audio[4]).unwrap().1.clone();
+                    l.id = extra_l;
+                    r.id = extra_r;
+                    l.link = None;
+                    r.link = None;
+                    l.identity.as_mut().unwrap().id = format!("multi_{}", extra_l.0);
+                    r.identity.as_mut().unwrap().id = format!("multi_{}", extra_r.0);
+                    let split = rate.tick_of(5);
+                    l.duration += split;
+                    r.start += split;
+                    r.source_in += split;
+                    r.duration -= split;
+                    if limited {
+                        if direction > 0 {
+                            r.duration = rate.tick_of(2);
+                        } else {
+                            l.duration = rate.tick_of(2);
+                            r.start = l.end();
+                        }
+                    }
+                    let mut track = Track::new(track_id, TrackKind::Audio, "Second linked recorder");
+                    track.items = vec![l, r];
+                    q.audio_tracks.push(track);
+                    let split = rate.tick_of(-3);
+                    q.find_item_mut(audio[3]).unwrap().1.duration += split;
+                    {
+                        let c = q.find_item_mut(audio[4]).unwrap().1;
+                        c.start += split;
+                        c.source_in += split;
+                        c.duration -= split;
+                    }
+                    s.project = Arc::new(p);
+                    for (v, a, extra) in [(video[3], audio[3], extra_l), (video[4], audio[4], extra_r)] {
+                        s.execute("poema.linkComponents",json!({"clips":[v.0,a.0,extra.0],"id":format!("link_{}",v.0),"syncOffsets":{a.0.to_string():rate.tick_of(6).0.to_string(),extra.0.to_string():rate.tick_of(6).0.to_string()},"provenance":{"fixture":"multi-track J/L roll"}})).unwrap();
+                    }
+                    let pairs = [(video[3], video[4]), (audio[3], audio[4]), (extra_l, extra_r)];
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    let d = rate.tick_of(direction * if limited { 1 } else { 3 });
+                    let (left, right) = pairs[selected];
+                    assert_eq!(crate::commands::roll_delta(&s, left, right, rate.tick_of(direction * 3)).unwrap(), d);
+                    let reply = s.execute("timeline.roll", json!({"left":left.0,"right":right.0,"deltaFrames":direction*3})).unwrap();
+                    assert_eq!(reply["pairs"], 3);
+                    assert_eq!(reply["delta"], d.0);
+                    let after = s.project.clone();
+                    assert_eq!(ComponentLinks::read(&after, seq).unwrap(), ComponentLinks::read(&before, seq).unwrap());
+                    for (l, r) in pairs {
+                        let old = before.sequence(seq).unwrap();
+                        let new = after.sequence(seq).unwrap();
+                        assert_eq!(new.find_item(l).unwrap().1.end(), old.find_item(l).unwrap().1.end() + d);
+                        assert_eq!(new.find_item(r).unwrap().1.start, old.find_item(r).unwrap().1.start + d);
+                        assert_eq!(new.find_item(r).unwrap().1.source_in, old.find_item(r).unwrap().1.source_in + d);
+                    }
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.undo().unwrap();
+                    assert_eq!(s.project, before);
+                    s.redo().unwrap();
+                    assert_eq!(s.project, after);
+                    s.undo().unwrap();
+                    // One linked track's gap refuses the whole gesture, even if locked.
+                    for locked in [false, true] {
+                        let mut p = (*s.project).clone();
+                        {
+                            let q = p.sequence_mut(seq).unwrap();
+                            q.find_item_mut(extra_r).unwrap().1.start += rate.tick_of(1);
+                            q.track_mut(track_id).unwrap().locked = false;
+                        }
+                        s.project = Arc::new(p);
+                        let group = ComponentLinks::read(&s.project, seq)
+                            .unwrap()
+                            .unwrap()
+                            .groups
+                            .into_iter()
+                            .find(|g| g.members.contains(&extra_r.0.to_string()))
+                            .unwrap();
+                        s.execute("poema.linkComponents",json!({"clips":[video[4].0,audio[4].0,extra_r.0],"id":group.id,"syncOffsets":{audio[4].0.to_string():rate.tick_of(6).0.to_string(),extra_r.0.to_string():rate.tick_of(6).0.to_string()},"provenance":group.provenance})).unwrap();
+                        Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().track_mut(track_id).unwrap().locked = locked;
+                        let unchanged = s.project.clone();
+                        let revision = s.revision;
+                        let depth = s.history.undo.len();
+                        let error = s.execute("timeline.roll", json!({"left":video[3].0,"right":video[4].0,"deltaFrames":1})).unwrap_err();
+                        assert!(error.to_string().contains("no matching linked cut"));
+                        assert_eq!(s.project, unchanged);
+                        assert_eq!(s.revision, revision);
+                        assert_eq!(s.history.undo.len(), depth);
+                        s.project = before.clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_saved_alignment_cannot_be_silently_carried_by_an_ordinary_edit() {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, 24);
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let error = s
+        .edit("Synthetic implicit carry", |p, _| {
+            let c = p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1;
+            c.start -= rate.tick_of(1);
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("saved alignment conflict"));
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), depth);
 }

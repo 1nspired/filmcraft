@@ -5651,7 +5651,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     };
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
-    let mut loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+    let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     crate::project_owner::platform(&loaded.project)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
     let link_conflicts = crate::poema_component_links::saved_position_conflicts(&loaded.project)?;

@@ -133,6 +133,7 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
             .map(|(_, c)| (c.start, c.source_in, c.speed, c.item))
     };
     let old_groups: BTreeMap<_, _> = old.groups.iter().map(|g| (g.native.clone(), g)).collect();
+    let unresolved: BTreeSet<String> = saved_sequence_conflicts(before, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
     let mut changed = false;
     for group in &mut links.groups {
         let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
@@ -140,6 +141,23 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
         // Do not derive another intent over that already checked registration.
         if group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
             continue;
+        }
+        // A saved mismatch does not reveal whether an older editor moved a
+        // clip or trimmed its head. Ordinary edits may not silently carry it
+        // back to an inferred address. Explicit re-link/sync registration above
+        // is the only way to choose that relationship.
+        let geometry_changed = group.members.iter().any(|member| {
+            let Ok(id) = link_address(member) else { return true };
+            match (old_q.find_item(ClipId(id)), q.find_item(ClipId(id))) {
+                (Some((ot, o)), Some((nt, n))) => {
+                    (ot, o.item, o.start, o.duration, o.source_in, o.source_end_offset, o.speed)
+                        != (nt, n.item, n.start, n.duration, n.source_in, n.source_end_offset, n.speed)
+                }
+                _ => true,
+            }
+        });
+        if geometry_changed && unresolved.contains(&prior.id) {
+            return Err(bad(CMD, "This linked sound has a saved alignment conflict. Review its sync offset or unlink it before editing the pair."));
         }
         let (Some(old_picture), Some(new_picture)) = (picture(old_q, prior), picture(q, group)) else { continue };
         let (old_start, old_source, old_speed, old_item) = old_picture;
@@ -280,9 +298,10 @@ pub(crate) fn roll_pairs(
     right: ClipId,
     follow: bool,
 ) -> Result<Option<Vec<(ClipId, ClipId)>>> {
-    if !follow || ComponentLinks::read(project, sequence).map_err(crate::EngineError::Other)?.is_none() {
+    if !follow {
         return Ok(None);
     }
+    let Some(links) = ComponentLinks::read(project, sequence).map_err(crate::EngineError::Other)? else { return Ok(None) };
     let q = project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
     let (Some((_, l)), Some((_, r))) = (q.find_item(left), q.find_item(right)) else {
         return Err(bad("timeline.roll", "The rolling cut is missing."));
@@ -290,27 +309,33 @@ pub(crate) fn roll_pairs(
     let (Some(lg), Some(rg)) = (l.link, r.link) else {
         return Ok(None);
     };
-    let mut partners = Vec::new();
-    for track in q.all_tracks() {
-        for pair in track.items.windows(2) {
-            if pair[0].id == left && pair[1].id == right {
-                continue;
-            }
-            if pair[0].link == Some(lg) && pair[1].link == Some(rg) && pair[0].end() == pair[1].start {
-                partners.push((track.locked, pair[0].id, pair[1].id));
+    let mut tracks = BTreeSet::new();
+    for group in links.groups.iter().filter(|g| g.native == lg.to_string() || g.native == rg.to_string()) {
+        for member in &group.members {
+            if let Some((track, _)) = q.find_item(ClipId(link_address(member).map_err(crate::EngineError::Other)?)) {
+                tracks.insert(track);
             }
         }
     }
-    if partners.is_empty() {
-        return Err(bad("timeline.roll", "This linked roll has no matching cut. Turn linked selection off to roll only the chosen cut."));
-    }
-    if partners.len() > 1 {
-        return Err(bad("timeline.roll", "This linked roll has more than one matching cut. Choose which cut to roll with linked selection off."));
-    }
     let mut pairs = vec![(left, right)];
-    for (locked, l, r) in partners {
-        if !locked {
-            pairs.push((l, r));
+    for id in tracks {
+        let track = q.track(id).ok_or(crate::EngineError::NoSequence)?;
+        let cuts: Vec<_> = track.items.windows(2).filter(|w| w[0].link == Some(lg) && w[1].link == Some(rg) && w[0].end() == w[1].start).collect();
+        if cuts.is_empty() {
+            return Err(bad(
+                "timeline.roll",
+                format!("{} has no matching linked cut. Close its gap or turn linked selection off to roll only the chosen cut.", track.name),
+            ));
+        }
+        if cuts.len() != 1 {
+            return Err(bad(
+                "timeline.roll",
+                format!("{} has more than one matching linked cut on the same track. Choose the cut with linked selection off.", track.name),
+            ));
+        }
+        let pair = (cuts[0][0].id, cuts[0][1].id);
+        if !track.locked && !pairs.contains(&pair) {
+            pairs.push(pair);
         }
     }
     Ok(Some(pairs))
