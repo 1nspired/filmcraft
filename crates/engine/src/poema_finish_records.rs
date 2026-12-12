@@ -115,6 +115,7 @@ fn verb(s: &Session, command: &str, p: &Value) -> Option<HumanIntent> {
         "timeline.slip" => "slip",
         "timeline.slide" => "slide",
         "timeline.razor" => "blade",
+        "timeline.move" if p["copy"].as_bool() == Some(true) => "insert",
         "timeline.move" => "move",
         "timeline.delete" => "remove",
         "edit.rippleDelete" => "ripple_delete",
@@ -193,7 +194,7 @@ impl Opening {
                         (c.item, c.source_in, c.duration, c.source_end_offset, c.speed) != (n.item, n.source_in, n.duration, n.source_end_offset, n.speed);
                     let requested = direct.contains(id)
                         && ((*track, c.start) != (*next_track, n.start)
-                            || crate::native_document::bounded_json(c)? != crate::native_document::bounded_json(n)?);
+                            || (self.intent.verb != "insert" && crate::native_document::bounded_json(c)? != crate::native_document::bounded_json(n)?));
                     if source_changed || requested {
                         direct_before.insert(*id);
                         direct_after.insert(*id);
@@ -203,7 +204,9 @@ impl Opening {
         }
         for (id, (_, c)) in &b {
             if !a.contains_key(id) {
-                if let Some(parent) = c.identity.as_ref().and_then(|i| i.parent.as_ref()).and_then(|alias| aliases.get(alias)) {
+                if self.intent.verb == "blade"
+                    && let Some(parent) = c.identity.as_ref().and_then(|i| i.parent.as_ref()).and_then(|alias| aliases.get(alias))
+                {
                     direct_before.insert(*parent);
                     direct_after.insert(*id);
                 } else if self.intent.verb == "insert" {
@@ -415,5 +418,50 @@ mod tests {
         assert!(event.get("finishCaptureError").is_none());
         assert!(events.try_recv().is_err());
         assert!(s.execute("poema.finishJournal", json!({"after":"0"})).unwrap()["receipts"].as_array().unwrap().is_empty());
+    }
+    #[test]
+    fn human_preview_intent_is_frozen_before_commit_and_unlabelled_previews_stay_agent_edits() {
+        let Some((mut s, _dir, _seq, clip)) = fixture(FrameRate::FPS_24) else { return };
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        let ticket = s.execute("agent.snapshot", json!({})).unwrap();
+        let p = s.execute("agent.preview",json!({"token":ticket["token"],"humanGesture":{"verb":"trim_tail","direct":[clip.0]},"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}}]})).unwrap();
+        assert!(events.try_recv().is_err());
+        let before = s.project.clone();
+        assert!(
+            s.execute("agent.commitPreview", json!({"token":ticket["token"],"preview":p["preview"],"humanGesture":{"verb":"remove","direct":[]}})).is_err()
+        );
+        assert_eq!(s.project, before);
+        assert!(events.try_recv().is_err());
+        s.execute("agent.commitPreview", json!({"token":ticket["token"],"preview":p["preview"]})).unwrap();
+        let row = events.try_recv().unwrap();
+        assert_eq!(row["finishGesture"]["command"], "agent.commitPreview");
+        assert_eq!(row["finishGesture"]["verb"], "trim_tail");
+        assert_eq!(row["finishGesture"]["beforeClips"], json!([clip.0.to_string()]));
+        let ticket = s.execute("agent.snapshot", json!({})).unwrap();
+        let p = s
+            .execute(
+                "agent.preview",
+                json!({"token":ticket["token"],"operations":[{"command":"timeline.trim","params":{"clip":clip.0,"edge":"out","deltaFrames":-1}}]}),
+            )
+            .unwrap();
+        s.execute("agent.commitPreview", json!({"token":ticket["token"],"preview":p["preview"]})).unwrap();
+        assert!(events.try_recv().unwrap().get("finishGesture").is_none());
+    }
+    #[test]
+    fn a_copy_records_only_the_added_instance_and_an_ordinary_sequence_records_nothing() {
+        let Some((mut s, _dir, seq, clip)) = fixture(FrameRate::FPS_24) else { return };
+        let (_, events, _subscription) = s.command_journal.subscribe().unwrap();
+        let old_ids: BTreeSet<_> = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|c| c.id)).collect();
+        s.execute("timeline.move", json!({"moves":[{"clip":clip.0,"track":"V1","time":FrameRate::FPS_24.tick_of(192).0}],"copy":true,"linked":false})).unwrap();
+        let event = events.try_recv().unwrap();
+        assert_eq!(event["finishGesture"]["verb"], "insert");
+        assert_eq!(event["finishGesture"]["beforeClips"], json!([]));
+        let new_ids: Vec<_> =
+            s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter()).filter(|c| !old_ids.contains(&c.id)).map(|c| c.id.0.to_string()).collect();
+        assert_eq!(new_ids.len(), 1);
+        assert_eq!(event["finishGesture"]["afterClips"], json!(new_ids));
+        Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().program_extent = None;
+        s.execute("timeline.trim", json!({"clip":clip.0,"edge":"out","deltaFrames":-1})).unwrap();
+        assert!(events.try_recv().unwrap().get("finishGesture").is_none());
     }
 }
