@@ -690,7 +690,7 @@ fn keyboard_and_explicit_agent_moves_share_sync_but_only_people_add_protection()
 }
 
 #[test]
-fn ordinary_source_edits_keep_legacys_ruled_sign_parked_sound_and_one_undo() {
+fn ordinary_source_edits_match_legacy_sign_parked_sound_and_one_undo() {
     use filmcraft_time::FrameRate;
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
         for family in ["picture_slip", "picture_head", "picture_ripple_head", "picture_tail", "sound_slip", "sound_head", "sound_tail"] {
@@ -711,7 +711,7 @@ fn ordinary_source_edits_keep_legacys_ruled_sign_parked_sound_and_one_undo() {
                     }
                     s.project = Arc::new(p);
                     let initial = rate.tick_of(6);
-                    s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":"source_policy","syncOffsets":{a.0.to_string():initial.0.to_string()},"provenance":{"fixture":"ruled source sign"}})).unwrap();
+                    s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":"source_policy","syncOffsets":{a.0.to_string():initial.0.to_string()},"provenance":{"fixture":"Legacy executor source sign"}})).unwrap();
                     s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
                     let before = s.project.clone();
                     let depth = s.history.undo.len();
@@ -762,7 +762,7 @@ fn ordinary_source_edits_keep_legacys_ruled_sign_parked_sound_and_one_undo() {
                     if !sound {
                         assert_eq!(bed.start, before.sequence(seq).unwrap().find_item(a).unwrap().1.start);
                     }
-                    assert_eq!(group.provenance, json!({"fixture":"ruled source sign"}));
+                    assert_eq!(group.provenance, json!({"fixture":"Legacy executor source sign"}));
                     assert_eq!(s.history.undo.len(), depth + 1);
                     s.execute("edit.undo", json!({})).unwrap();
                     assert_eq!(serde_json::to_vec(&*s.project).unwrap(), serde_json::to_vec(&*before).unwrap());
@@ -1077,7 +1077,7 @@ fn split_rolls_carry_all_matching_tracks_at_the_smallest_limit_and_refuse_a_gap_
                             r.start = l.end();
                         }
                     }
-                    let mut track = Track::new(track_id, TrackKind::Audio, "Second linked recorder");
+                    let mut track = Track::new(track_id, TrackKind::Audio, "Second linked recorder".into());
                     track.items = vec![l, r];
                     q.audio_tracks.push(track);
                     let split = rate.tick_of(-3);
@@ -1166,4 +1166,65 @@ fn ambiguous_saved_alignment_cannot_be_silently_carried_by_an_ordinary_edit() {
     assert!(error.to_string().contains("saved alignment conflict"));
     assert_eq!(s.project, before);
     assert_eq!(s.history.undo.len(), depth);
+}
+
+#[test]
+fn retimed_pair_source_edits_keep_exact_registration_and_one_undo_redo() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for speed in [0.5, 2.0] {
+            for sound in [false, true] {
+                for family in ["head", "slip", "tail"] {
+                    for frames in [-1, 1] {
+                        let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                        let selected = if sound { audio[4] } else { video[4] };
+                        let mut p = (*s.project).clone();
+                        {
+                            let c = p.sequence_mut(seq).unwrap().find_item_mut(selected).unwrap().1;
+                            c.speed = speed;
+                            c.source_in = rate.tick_of(2 * nominal);
+                        }
+                        s.project = Arc::new(p);
+                        s.state.linked_selection = false;
+                        let before = s.project.clone();
+                        let old = s.active_sequence().unwrap().find_item(selected).unwrap().1.clone();
+                        s.execute(
+                            if family == "slip" { "timeline.slip" } else { "timeline.trim" },
+                            if family == "slip" {
+                                json!({"clip":selected.0,"deltaFrames":frames})
+                            } else {
+                                json!({"clip":selected.0,"edge":if family=="head"{"in"}else{"out"},"mode":"regular","deltaFrames":frames,"linked":false})
+                            },
+                        )
+                        .unwrap();
+                        let after = s.project.clone();
+                        let q = after.sequence(seq).unwrap();
+                        let c = q.find_item(selected).unwrap().1;
+                        let programme = rate.tick_of(frames);
+                        let expected_source = if family == "slip" { programme } else { Tick((programme.0 as f64 * speed).round() as i64) };
+                        assert_eq!(c.source_in, old.source_in + if family == "tail" { Tick::ZERO } else { expected_source });
+                        let links = ComponentLinks::read(&after, seq).unwrap().unwrap();
+                        let g = links.groups.iter().find(|g| g.members.contains(&audio[4].0.to_string())).unwrap();
+                        let expected = if !sound && family != "tail" {
+                            let d = if family == "slip" { programme.0 as f64 / speed } else { programme.0 as f64 };
+                            let us = (d / 254016.0).round() as i64;
+                            (-us * 254016).to_string()
+                        } else {
+                            "0".into()
+                        };
+                        assert_eq!(g.sync_offsets[&audio[4].0.to_string()], expected);
+                        let v = q.find_item(video[4]).unwrap().1;
+                        let a = q.find_item(audio[4]).unwrap().1;
+                        let baseline: i64 = g.offsets[&audio[4].0.to_string()].parse().unwrap();
+                        let sync: i64 = g.sync_offsets[&audio[4].0.to_string()].parse().unwrap();
+                        assert_eq!(i128::from(a.start.0), i128::from(v.start.0) + i128::from(baseline) + i128::from(sync));
+                        s.undo().unwrap();
+                        assert_eq!(s.project, before);
+                        s.redo().unwrap();
+                        assert_eq!(s.project, after);
+                    }
+                }
+            }
+        }
+    }
 }
