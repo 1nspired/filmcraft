@@ -72,6 +72,7 @@ mod poema_components;
 #[cfg(test)]
 mod poema_components_tests;
 mod poema_extent;
+mod poema_finish_records;
 mod poema_framing;
 #[cfg(test)]
 mod poema_framing_tests;
@@ -971,6 +972,7 @@ impl Session {
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
+        let finish_opening = (outermost && spec.journal).then(|| crate::poema_finish_records::opening(self, id, &params)).flatten();
         if outermost {
             self.command_origin = Some(id.to_string());
         }
@@ -1012,7 +1014,11 @@ impl Session {
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
         self.previews.live.publish_project(self.project.clone());
         if r.is_ok() && spec.journal && self.exec_depth == 0 && self.revision != before_revision {
-            self.command_journal.publish(id, self.revision, self.state.active_sequence.map(|id| id.0));
+            let (receipt, capture_error) = match finish_opening.map(|opening| opening.finish(self, id)).transpose() {
+                Ok(receipt) => (receipt.flatten(), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            self.command_journal.publish(id, self.revision, self.state.active_sequence.map(|id| id.0), receipt, capture_error);
         }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));

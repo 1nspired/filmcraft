@@ -5,7 +5,7 @@ use crate::{Result, Session};
 use filmcraft_project::{ClipId, ClipIdentity, ItemKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, hash_map::RandomState};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::RandomState};
 use std::hash::BuildHasher;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -31,6 +31,8 @@ struct JournalState {
     ordinal: u64,
     next_subscriber: u64,
     subscribers: Vec<(u64, SyncSender<Value>)>,
+    finish: VecDeque<crate::poema_finish_records::Receipt>,
+    finish_floor: u64,
 }
 /// Bounded push fanout, fed only after a successful outer command commits.
 #[derive(Clone, Default)]
@@ -59,14 +61,57 @@ impl CommandJournal {
         Ok((state.ordinal, rx, JournalCancellation { state: Arc::downgrade(&self.0), id }))
     }
 
-    pub(crate) fn publish(&self, command: &str, revision: u64, sequence: Option<u64>) {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ordinal
+    }
+    pub(crate) fn finish_list(&self, after: u64, project: &str) -> Result<Value> {
+        let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if after < state.finish_floor {
+            return Err(bad("poema.finishJournal", "Earlier native gesture facts expired. Capture cannot reconstruct them exactly."));
+        }
+        Ok(
+            json!({"protocol":1,"cursor":state.ordinal.to_string(),"floor":state.finish_floor.to_string(),"receipts":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project).map(|r|r.descriptor()).collect::<Vec<_>>()}),
+        )
+    }
+    pub(crate) fn finish_receipt(&self, ordinal: u64) -> Result<crate::poema_finish_records::Receipt> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish
+            .iter()
+            .find(|r| r.ordinal == ordinal)
+            .cloned()
+            .ok_or_else(|| bad("poema.finishGesture", "That native gesture is no longer retained."))
+    }
+    pub(crate) fn publish(
+        &self,
+        command: &str,
+        revision: u64,
+        sequence: Option<u64>,
+        receipt: Option<crate::poema_finish_records::Receipt>,
+        capture_error: Option<String>,
+    ) {
         let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(next) = state.ordinal.checked_add(1) else {
             state.subscribers.clear();
             return;
         };
         state.ordinal = next;
-        let event = json!({"event":"command","ordinal":next,"command":command,"revision":revision,"sequence":sequence});
+        let mut event = json!({"event":"command","ordinal":next,"command":command,"revision":revision,"sequence":sequence});
+        if let Some(mut receipt) = receipt {
+            receipt.ordinal = next;
+            receipt.id = format!("{}:{next}", receipt.id);
+            event["finishGesture"] = receipt.descriptor();
+            state.finish.push_back(receipt);
+            if state.finish.len() > 256
+                && let Some(dropped) = state.finish.pop_front()
+            {
+                state.finish_floor = dropped.ordinal;
+            }
+        }
+        if let Some(error) = capture_error {
+            event["finishCaptureError"] = json!(error);
+        }
         // A slow subscriber loses the connection, never silently loses individual events.
         state.subscribers.retain(|(_, tx)| tx.try_send(event.clone()).is_ok());
     }
@@ -577,6 +622,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.releaseCheckpoint", "Release the original checkpoint freeze", crate::project_owner::release_checkpoint, false),
         spec("agent.snapshot", "Read guarded native sequence", snapshot, false),
         spec("agent.document", "Read lossless native project", crate::native_document::read, false),
+        spec("poema.finishJournal", "Read retained native gesture facts", crate::poema_finish_records::list, false),
+        spec("poema.finishGesture", "Read frozen native gesture state", crate::poema_finish_records::document, false),
+        spec("poema.finishProposal", "Read native proposal basis", crate::poema_finish_records::proposal, false),
         spec("agent.apply", "Apply guarded Poema batch", apply, true),
         spec("agent.preview", "Preview isolated Poema batch", crate::agent_preview::preview, false),
         spec("agent.previewDraft", "Extend private Poema sequence draft", crate::agent_preview::preview_draft, false),
