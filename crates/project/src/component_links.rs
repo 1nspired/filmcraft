@@ -106,6 +106,12 @@ impl ComponentLinks {
     }
     pub fn validate_project(project: &Project) -> Result<(), String> {
         for item in project.items.values() {
+            if item.metadata.contains_key(LINK_TIMING_AMBIGUITY_KEY) {
+                if project.sequence(item.id).is_none() {
+                    return Err("unresolved linked timing requires a sequence".into());
+                }
+                link_timing_marks(project, item.id)?;
+            }
             if item.metadata.contains_key(COMPONENT_LINKS_KEY) {
                 Self::read(project, item.id)?;
             }

@@ -283,7 +283,7 @@ fn saved_sequence_conflicts_in(p: &filmcraft_project::Project, sequences: Vec<It
                 if !marks.contains(&group.native) && (i128::from(clip.start.0) - expected).abs() <= 254016 {
                     continue;
                 }
-                conflicts.push(json!({"sequence":seq.0.to_string(),"clip":clip.id.0.to_string(),"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
+                conflicts.push(json!({"sequence":seq.0,"clip":clip.id.0,"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
                     "recordStartTicks":clip.start.0.to_string(),"expectedStartTicks":expected.to_string(),"baselineTicks":baseline.0.to_string(),"syncTicks":sync.0.to_string(),
                     "message":"This linked pair has unresolved saved timing. Its positions are retained until sync is explicitly registered."}));
             }

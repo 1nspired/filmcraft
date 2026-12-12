@@ -1287,3 +1287,35 @@ fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_re
         assert_eq!(s.project, frozen);
     }
 }
+
+#[test]
+fn an_unresolved_mark_survives_a_zero_clamp_that_hides_the_geometric_mismatch() {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let (mut s, seq, a, _) = stale_saved_sync_fixture(rate, 24);
+    let mut p = (*s.project).clone();
+    let mut links = ComponentLinks::read(&p, seq).unwrap().unwrap();
+    let g = links.groups.iter_mut().find(|g| g.members.contains(&a.0.to_string())).unwrap();
+    let group = g.native.clone();
+    let v = g.members.iter().map(|id| ClipId(id.parse().unwrap())).find(|id| *id != a).unwrap();
+    g.offsets.insert(a.0.to_string(), (-rate.tick_of(11 * 24).0).to_string());
+    g.sync_offsets.insert(a.0.to_string(), "0".into());
+    p.item_mut(seq).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+    p.sequence_mut(seq).unwrap().find_item_mut(v).unwrap().1.start = rate.tick_of(10 * 24);
+    p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start = rate.tick_of(24);
+    s.project = Arc::new(p);
+    assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+    s.edit("Move pair to zero", |p, _| {
+        for id in [v, a] {
+            p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap().1.start -= rate.tick_of(24);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(filmcraft_project::link_timing_marks(&s.project, seq).unwrap().contains(&group));
+    assert_eq!(s.project.sequence(seq).unwrap().find_item(a).unwrap().1.start, Tick::ZERO);
+    assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+    let bytes = filmcraft_format::try_encode_with_history(&s.project, None, None, false).unwrap();
+    let loaded = filmcraft_format::decode(&bytes).unwrap();
+    assert_eq!(loaded.project, *s.project);
+    assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
+}
