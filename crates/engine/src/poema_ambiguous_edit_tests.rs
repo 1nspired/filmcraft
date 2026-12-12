@@ -14,12 +14,15 @@ fn subject(rate: FrameRate, nominal: i64) -> (Session, ItemId, ClipId, ClipId) {
 }
 
 #[test]
-fn unresolved_groups_cannot_be_split_removed_replaced_or_reregistered_by_an_edit() {
+fn unresolved_groups_cannot_be_partly_removed_split_replaced_or_reregistered_by_an_edit() {
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
         for family in ["excise", "lift-range", "blade", "blade-no-identity", "lift", "remove", "replace", "registration"] {
             let (mut s, seq, video, _) = subject(rate, nominal);
             if family == "blade-no-identity" {
                 std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(video).unwrap().1.identity = None;
+            }
+            if matches!(family, "lift" | "remove") {
+                s.state.linked_selection = false;
             }
             let before = s.project.clone();
             let depth = s.history.undo.len();
@@ -87,6 +90,76 @@ fn unresolved_tail_and_coupled_head_or_slip_keep_registration_and_roundtrip_exac
             let reopened = filmcraft_format::decode(&bytes).unwrap();
             assert_eq!(reopened.project, *after);
             assert!(!crate::poema_component_links::saved_position_conflicts(&reopened.project).unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn link_off_keeps_ambiguous_registration_while_one_member_changes_source() {
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
+        for sound in [false, true] {
+            for slip in [false, true] {
+                let (mut s, seq, video, audio) = subject(rate, nominal);
+                let selected = if sound { audio } else { video };
+                s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
+                let before = s.project.clone();
+                let registration = ComponentLinks::read(&before, seq).unwrap();
+                let depth = s.history.undo.len();
+                s.execute(
+                    if slip { "timeline.slip" } else { "timeline.trim" },
+                    if slip {
+                        json!({"clip":selected.0,"deltaFrames":1})
+                    } else {
+                        json!({"clip":selected.0,"edge":"in","mode":"regular","deltaFrames":1,"linked":false})
+                    },
+                )
+                .unwrap();
+                let after = s.project.clone();
+                assert_eq!(ComponentLinks::read(&after, seq).unwrap(), registration);
+                assert_eq!(
+                    after.sequence(seq).unwrap().find_item(selected).unwrap().1.source_in,
+                    before.sequence(seq).unwrap().find_item(selected).unwrap().1.source_in + rate.tick_of(1)
+                );
+                assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+                assert_eq!(s.history.undo.len(), depth + 1);
+                s.undo().unwrap();
+                assert_eq!(s.project, before);
+                s.redo().unwrap();
+                assert_eq!(s.project, after);
+                let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+                assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+            }
+        }
+    }
+}
+
+#[test]
+fn complete_ambiguous_pair_deletion_keeps_its_registration_in_undo() {
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
+        for range in [false, true] {
+            let (mut s, seq, video, audio) = subject(rate, nominal);
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            let q = before.sequence(seq).unwrap();
+            let a = q.find_item(video).unwrap().1;
+            let b = q.find_item(audio).unwrap().1;
+            if range {
+                s.execute("poema.exciseRange", json!({"start":a.start.min(b.start).0.to_string(),"end":a.end().max(b.end()).0.to_string(),"ripple":true}))
+                    .unwrap();
+            } else {
+                s.execute("edit.clear", json!({"clips":[video.0,audio.0]})).unwrap();
+            }
+            let after = s.project.clone();
+            assert!(after.sequence(seq).unwrap().find_item(video).is_none());
+            assert!(after.sequence(seq).unwrap().find_item(audio).is_none());
+            assert_eq!(s.history.undo.len(), depth + 1);
+            s.undo().unwrap();
+            assert_eq!(s.project, before);
+            assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+            s.redo().unwrap();
+            assert_eq!(s.project, after);
+            let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+            assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
         }
     }
 }

@@ -1157,6 +1157,7 @@ fn ambiguous_saved_alignment_carries_record_edits_without_inventing_registration
     let before = s.project.clone();
     let links = ComponentLinks::read(&before, seq).unwrap();
     let depth = s.history.undo.len();
+    s.state.linked_selection = false; // Joe: a one-sided move is an explicit link-OFF choice.
     s.edit("Synthetic recorded move", |p, _| {
         p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start -= rate.tick_of(1);
         Ok(())
@@ -1274,14 +1275,18 @@ fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_re
         assert_eq!(loaded.project, *after);
         assert_eq!(loaded.history, *s.sequence_history);
         assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
-        // This control is one-sided. Coupled slips are now explicitly allowed.
-        s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
+        // Link ON still refuses a one-sided source change when its partner is locked.
+        s.execute("sequence.linkedSelection", json!({"on":true})).unwrap();
+        let audio_track = s.active_sequence().unwrap().find_item(a).unwrap().0;
+        s.execute("timeline.setTrack", json!({"track":audio_track.0,"locked":true})).unwrap();
         let frozen = s.project.clone();
         let depth = s.history.undo.len();
         let err = s.execute("timeline.slip", json!({"clip":v.0,"deltaFrames":1})).unwrap_err();
         assert!(err.to_string().contains("Register this linked pair"));
         assert_eq!(s.project, frozen);
         assert_eq!(s.history.undo.len(), depth);
+        s.execute("timeline.setTrack", json!({"track":audio_track.0,"locked":false})).unwrap();
+        let frozen = s.project.clone();
         s.execute("poema.linkComponents", json!({"clips":[v.0,a.0],"id":member.id,"syncOffsets":{a.0.to_string():"0"},"provenance":member.provenance}))
             .unwrap();
         assert!(crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());

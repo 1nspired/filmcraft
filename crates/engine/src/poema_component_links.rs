@@ -7,6 +7,22 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const CMD: &str = "poema.linkComponents";
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TimingIntent {
+    pub unlinked: bool,
+    pub whole_delete: bool,
+}
+pub(crate) fn command_timing(id: &str, p: &Value, linked: bool) -> TimingIntent {
+    let unlinked = match id {
+        "timeline.move" | "timeline.trim" => !p.get("linked").and_then(Value::as_bool).unwrap_or(linked),
+        "timeline.roll" => !linked || p.get("followLinks").and_then(Value::as_bool) == Some(false),
+        "poema.trimComponents" => p.get("unlinked").and_then(Value::as_bool) == Some(true),
+        _ if id.starts_with("poema.") || id.starts_with("agent.") => false,
+        _ => !linked,
+    };
+    TimingIntent { unlinked, whole_delete: matches!(id, "edit.clear" | "edit.rippleDelete" | "timeline.delete" | "poema.exciseRange") }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkIntent {
@@ -97,7 +113,7 @@ fn saved_precision(tick: i128) -> Result<String> {
 /// Reconcile every changed sequence before any ordinary project edit commits.
 /// Snapshot publication/restore uses its already checked intent, not a second
 /// interpretation of the difference from the currently live version.
-pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project) -> Result<()> {
+pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, intent: TimingIntent) -> Result<()> {
     let ids: Vec<_> = before.sequences().filter(|item| item.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|item| item.id).collect();
     for seq in ids {
         let (Some(filmcraft_project::ItemKind::Sequence(old)), Some(filmcraft_project::ItemKind::Sequence(new))) =
@@ -112,7 +128,7 @@ pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &fil
         {
             continue;
         }
-        reconcile_positions(p, before, seq)?;
+        reconcile_positions(p, before, seq, intent)?;
     }
     Ok(())
 }
@@ -124,7 +140,13 @@ pub(crate) fn unresolved_edit() -> crate::EngineError {
 /// Check the OLD unresolved groups before validating the new canonical graph.
 /// A rebuilt group may have a different native id or member list, so iterating
 /// only the new graph can silently lose its unresolved registration.
-pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId, registered: &BTreeSet<String>) -> Result<()> {
+pub(crate) fn guard_unresolved(
+    p: &filmcraft_project::Project,
+    before: &filmcraft_project::Project,
+    seq: ItemId,
+    registered: &BTreeSet<String>,
+    intent: TimingIntent,
+) -> Result<()> {
     let unresolved: BTreeSet<String> = saved_sequence_conflicts(before, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
     if unresolved.is_empty() {
         return Ok(());
@@ -140,6 +162,25 @@ pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraf
     let old_ids: BTreeSet<_> = old_q.all_tracks().flat_map(|t| &t.items).map(|c| c.id).collect();
     let minted: Vec<_> = q.all_tracks().flat_map(|t| &t.items).filter(|c| !old_ids.contains(&c.id)).collect();
     for group in old.groups.iter().filter(|g| unresolved.contains(&g.id) && !registered.contains(&g.native)) {
+        // Complete deletion retires the group, not its registered reading. A
+        // replacement or fragment with a surviving member/lineage is not deletion.
+        let whole_removed = group.members.iter().all(|m| link_address(m).is_ok_and(|id| q.find_item(ClipId(id)).is_none()));
+        if intent.whole_delete && whole_removed {
+            let descendant = minted.iter().any(|c| {
+                c.identity.as_ref().and_then(|i| i.parent.as_deref()).is_some_and(|parent| {
+                    group
+                        .members
+                        .iter()
+                        .filter_map(|m| link_address(m).ok())
+                        .filter_map(|id| old_q.find_item(ClipId(id)))
+                        .any(|(_, old)| old.identity.as_ref().is_some_and(|i| i.id == parent))
+                })
+            });
+            if descendant || next.groups.iter().find(|g| g.native == group.native).is_some_and(|g| g != group) {
+                return Err(unresolved_edit());
+            }
+            continue;
+        }
         if next.groups.iter().find(|g| g.native == group.native) != Some(group) {
             return Err(unresolved_edit());
         }
@@ -178,10 +219,12 @@ pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraf
             }
             deltas.push((new.source_in - old.source_in, new.start - old.start, old.speed));
         }
-        // Tail changes leave the head relationship alone. Fully coupled head
-        // trims/slips change every source clock and record address equally.
-        // Record-only moves retain #95's existing policy pending Joe's ruling.
-        if deltas.iter().any(|(source, _, _)| *source != Tick::ZERO) && deltas.iter().any(|d| d != &deltas[0]) {
+        // Link OFF is an explicit independent choice; keep registration and
+        // ambiguity, but allow the selected member's source/record relationship.
+        // Link ON must still carry every affected member together.
+        let source_shift = deltas.iter().any(|(source, _, _)| *source != Tick::ZERO) && deltas.iter().any(|d| d != &deltas[0]);
+        let record_shift = deltas.iter().any(|(_, start, _)| *start != deltas[0].1);
+        if !intent.unlinked && (source_shift || record_shift) {
             return Err(unresolved_edit());
         }
     }
@@ -193,9 +236,9 @@ pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraf
 /// sound-only source changes keep sync. The baseline compensates without moving
 /// either clip. Record-only moves retain the relative-position law. Both authors
 /// use this inside the gesture's existing clone-and-check and Undo transaction.
-pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId) -> Result<()> {
+pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId, intent: TimingIntent) -> Result<()> {
     let Some(old) = ComponentLinks::read(before, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
-    guard_unresolved(p, before, seq, &BTreeSet::new())?;
+    guard_unresolved(p, before, seq, &BTreeSet::new(), intent)?;
     let Some(mut links) = ComponentLinks::read(p, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
     let old_q = before.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
     let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
