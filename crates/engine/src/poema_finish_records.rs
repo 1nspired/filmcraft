@@ -327,7 +327,7 @@ mod tests {
         s.state.active_sequence = Some(seq);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("own-native-finish.fcproj");
-        let result = s.execute("poema.checkpoint", json!({"path":file}));
+        let result = s.execute("file.saveAs", json!({"path":file}));
         if !cfg!(unix) {
             assert!(result.unwrap_err().to_string().contains("managed file leases are not proved on this platform"));
             assert!(!file.exists());
