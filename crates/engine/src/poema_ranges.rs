@@ -213,7 +213,7 @@ pub(crate) fn excise(s: &mut Session, params: &Value) -> Result<Value> {
         let mut links = ComponentLinks { schema: 1, groups: vec![] };
         let mut taken: BTreeSet<String> = old_links.groups.iter().map(|g| g.id.clone()).collect();
         let mut claimed = BTreeSet::new();
-        let original = p.sequence(seq).ok_or(EngineError::NoSequence)?;
+        let original = p.sequence(seq).ok_or(EngineError::NoSequence)?.clone();
         for old in old_links.groups {
             // An untouched pair is transported, never re-registered by an
             // earlier range. Preserve its saved fields, including uncertainty.
