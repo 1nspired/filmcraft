@@ -83,7 +83,7 @@ pub(crate) fn reconcile_deletion(p: &mut filmcraft_project::Project, before: &fi
     if next == prior { next.check(q).map_err(|e| bad(CMD, e)) } else { store(p, seq, &next) }
 }
 fn saved_precision(tick: i128) -> Result<String> {
-    // One microsecond is exact in FilmCraft's clock. Round each signed baseline,
+    // One microsecond is exact in FilmCraft's clock. Round each signed sync field,
     // never record or source geometry. Saved-precision host parity is checked
     // independently before publication.
     const MICRO: i128 = 254016;
@@ -94,7 +94,26 @@ fn saved_precision(tick: i128) -> Result<String> {
     }
     Ok(value.to_string())
 }
-/// Keep Legacy's ruled sync sign and the actual native placement together.
+/// Reconcile every changed sequence before any ordinary project edit commits.
+/// Snapshot publication/restore uses its already checked intent, not a second
+/// interpretation of the difference from the currently live version.
+pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project) -> Result<()> {
+    let ids: Vec<_> = before.sequences().filter(|item| item.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|item| item.id).collect();
+    for seq in ids {
+        let (Some(filmcraft_project::ItemKind::Sequence(old)), Some(filmcraft_project::ItemKind::Sequence(new))) =
+            (before.item(seq).map(|i| &i.kind), p.item(seq).map(|i| &i.kind))
+        else {
+            continue;
+        };
+        if std::sync::Arc::ptr_eq(old, new) {
+            continue;
+        }
+        reconcile_positions(p, before, seq)?;
+    }
+    Ok(())
+}
+
+/// Keep Legacy's stored sync sign and the actual native placement together.
 /// Picture-only source/head changes subtract their programme delta from sync;
 /// sound-only source changes keep sync. The baseline compensates without moving
 /// either clip. Record-only moves retain the relative-position law. Both authors
@@ -117,12 +136,20 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     let mut changed = false;
     for group in &mut links.groups {
         let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
+        // An explicit Poema command registered its new relationship itself.
+        // Do not derive another intent over that already checked registration.
+        if group.offsets != prior.offsets || group.sync_offsets != prior.sync_offsets {
+            continue;
+        }
         let (Some(old_picture), Some(new_picture)) = (picture(old_q, prior), picture(q, group)) else { continue };
         let (old_start, old_source, old_speed, old_item) = old_picture;
         let (new_start, new_source, new_speed, new_item) = new_picture;
         // Replacements and retimes have their own source registration. Do not
         // interpret a different media item/rate as a slip of this source.
-        let picture_head = old_item == new_item && old_speed == new_speed && old_source != new_source;
+        let picture_head = old_item == new_item
+            && before.item(old_item).map(|i| &i.kind) == p.item(new_item).map(|i| &i.kind)
+            && old_speed == new_speed
+            && old_source != new_source;
         // A linked roll can trim the edge sound while interior sound pieces
         // stay put. They keep their sync too; their baseline follows the head.
         let coupled_head = picture_head
@@ -141,7 +168,10 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 continue;
             }
             let (_, earlier) = old_q.find_item(id).ok_or_else(|| bad(CMD, "linked clip missing before edit"))?;
-            let sound_head = earlier.item == after.item && earlier.speed == after.speed && earlier.source_in != after.source_in;
+            let sound_head = earlier.item == after.item
+                && before.item(earlier.item).map(|i| &i.kind) == p.item(after.item).map(|i| &i.kind)
+                && earlier.speed == after.speed
+                && earlier.source_in != after.source_in;
             let delta = (i128::from(after.start.0) - i128::from(new_start.0)) - (i128::from(earlier.start.0) - i128::from(old_start.0));
             if delta == 0 && !picture_head && !sound_head {
                 continue;
@@ -191,29 +221,28 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     Ok(())
 }
 
-/// Old readers saved a person's relative moves without updating sync intent.
-/// Conform only that demonstrable record-position mismatch, without moving any
-/// clip or changing the recorded baseline. Immutable archive snapshots stay raw.
-pub(crate) fn reconcile_saved_positions(p: &mut filmcraft_project::Project) -> Result<Vec<Value>> {
+/// Older readers can write identical files for a sound-head trim and a
+/// source slip/tail trim followed by a record move. The intended baseline/sync
+/// split differs, so geometry alone cannot repair either one. Report the facts
+/// without changing the project, dirty state, source file or immutable archive.
+pub(crate) fn saved_position_conflicts(p: &filmcraft_project::Project) -> Result<Vec<Value>> {
     let sequences: Vec<_> = p.sequences().filter(|i| i.metadata.contains_key(COMPONENT_LINKS_KEY)).map(|i| i.id).collect();
-    reconcile_saved_positions_in(p, sequences)
+    saved_sequence_conflicts_in(p, sequences)
 }
 
-pub(crate) fn reconcile_saved_sequence(p: &mut filmcraft_project::Project, sequence: ItemId) -> Result<Vec<Value>> {
+pub(crate) fn saved_sequence_conflicts(p: &filmcraft_project::Project, sequence: ItemId) -> Result<Vec<Value>> {
     if !p.item(sequence).ok_or(crate::EngineError::NoSequence)?.metadata.contains_key(COMPONENT_LINKS_KEY) {
         return Ok(Vec::new());
     }
-    reconcile_saved_positions_in(p, vec![sequence])
+    saved_sequence_conflicts_in(p, vec![sequence])
 }
 
-fn reconcile_saved_positions_in(p: &mut filmcraft_project::Project, sequences: Vec<ItemId>) -> Result<Vec<Value>> {
-    let mut receipts = Vec::new();
+fn saved_sequence_conflicts_in(p: &filmcraft_project::Project, sequences: Vec<ItemId>) -> Result<Vec<Value>> {
+    let mut conflicts = Vec::new();
     for seq in sequences {
-        let mut links = state(p, seq)?;
+        let links = state(p, seq)?;
         let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
-        let mut count = 0usize;
-        let mut maximum = 0i128;
-        for group in &mut links.groups {
+        for group in &links.groups {
             let picture = group
                 .members
                 .iter()
@@ -229,28 +258,62 @@ fn reconcile_saved_positions_in(p: &mut filmcraft_project::Project, sequences: V
                 }
                 let baseline = link_tick(&group.offsets[member]).map_err(|e| bad(CMD, e))?;
                 let sync = link_tick(&group.sync_offsets[member]).map_err(|e| bad(CMD, e))?;
-                let intended = i128::from(picture.0) + i128::from(baseline.0) + i128::from(sync.0);
-                // The existing Poema placement law clamps at zero and settles
-                // a six-decimal intent to a record frame within one microsecond.
-                if (i128::from(clip.start.0) - intended.max(0)).abs() <= 254016 {
+                let expected = (i128::from(picture.0) + i128::from(baseline.0) + i128::from(sync.0)).max(0);
+                if (i128::from(clip.start.0) - expected).abs() <= 254016 {
                     continue;
                 }
-                let next = i128::from(clip.start.0) - i128::from(picture.0) - i128::from(baseline.0);
-                let next = i64::try_from(next)
-                    .ok()
-                    .filter(|v| v.unsigned_abs() <= Tick::MAX.0 as u64)
-                    .ok_or_else(|| bad(CMD, "Linked clip timing exceeds the supported range."))?;
-                maximum = maximum.max((i128::from(next) - i128::from(sync.0)).abs());
-                group.sync_offsets.insert(member.clone(), next.to_string());
-                count += 1;
+                conflicts.push(json!({"sequence":seq.0,"clip":clip.id.0,"group":group.id,"status":"unresolved","code":"LINK_TIMING_AMBIGUOUS",
+                    "recordStartTicks":clip.start.0.to_string(),"expectedStartTicks":expected.to_string(),"baselineTicks":baseline.0.to_string(),"syncTicks":sync.0.to_string(),
+                    "message":"The saved linked sound position disagrees with its alignment. Review the alignment before editing this linked group."}));
             }
         }
-        if count > 0 {
-            store(p, seq, &links)?;
-            receipts.push(json!({"sequence":seq.0,"clips":count,"maximumShiftTicks":maximum.to_string(),"sourceClocks":"unchanged"}));
+    }
+    Ok(conflicts)
+}
+
+/// Poema links bind the matching cut even when it is a J/L split at another
+/// record time. Ordinary projects keep FilmCraft's existing through-edit rule.
+pub(crate) fn roll_pairs(
+    project: &filmcraft_project::Project,
+    sequence: ItemId,
+    left: ClipId,
+    right: ClipId,
+    follow: bool,
+) -> Result<Option<Vec<(ClipId, ClipId)>>> {
+    if !follow || ComponentLinks::read(project, sequence).map_err(crate::EngineError::Other)?.is_none() {
+        return Ok(None);
+    }
+    let q = project.sequence(sequence).ok_or(crate::EngineError::NoSequence)?;
+    let (Some((_, l)), Some((_, r))) = (q.find_item(left), q.find_item(right)) else {
+        return Err(bad("timeline.roll", "The rolling cut is missing."));
+    };
+    let (Some(lg), Some(rg)) = (l.link, r.link) else {
+        return Ok(None);
+    };
+    let mut partners = Vec::new();
+    for track in q.all_tracks() {
+        for pair in track.items.windows(2) {
+            if pair[0].id == left && pair[1].id == right {
+                continue;
+            }
+            if pair[0].link == Some(lg) && pair[1].link == Some(rg) && pair[0].end() == pair[1].start {
+                partners.push((track.locked, pair[0].id, pair[1].id));
+            }
         }
     }
-    Ok(receipts)
+    if partners.is_empty() {
+        return Err(bad("timeline.roll", "This linked roll has no matching cut. Turn linked selection off to roll only the chosen cut."));
+    }
+    if partners.len() > 1 {
+        return Err(bad("timeline.roll", "This linked roll has more than one matching cut. Choose which cut to roll with linked selection off."));
+    }
+    let mut pairs = vec![(left, right)];
+    for (locked, l, r) in partners {
+        if !locked {
+            pairs.push((l, r));
+        }
+    }
+    Ok(Some(pairs))
 }
 
 pub(crate) fn link(s: &mut Session, p: &Value) -> Result<Value> {

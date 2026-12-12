@@ -808,7 +808,7 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
             q.check().map_err(|e| bad(SELECT, e))?;
         }
     }
-    let link_repairs = crate::poema_component_links::reconcile_saved_sequence(&mut live, id)?;
+    let link_conflicts = crate::poema_component_links::saved_sequence_conflicts(&live, id)?;
     if live == *s.project {
         return Ok(json!({"protocol":1,"version":version,"changed":false,"revision":s.revision}));
     }
@@ -825,8 +825,8 @@ fn select_version(s: &mut Session, p: &Value, restore: bool) -> Result<Value> {
     s.sequence_history = history;
     s.fix_state();
     let mut reply = json!({"protocol":1,"version":version,"changed":true,"native":result});
-    if !link_repairs.is_empty() {
-        reply["linkTimingRepairs"] = json!(link_repairs);
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
     }
     Ok(reply)
 }

@@ -106,19 +106,19 @@ fn kind_p(p: &Value) -> Option<TrimKind> {
 
 /// The edges that the timeline command will edit together. Rolls follow only matching linked
 /// cuts; regular/ripple trims follow the same edge of linked clips, including split edits.
-fn linked_points(s: &Session, ep: EditPoint) -> Vec<EditPoint> {
-    let Some(seq) = s.active_sequence() else { return vec![ep] };
+fn linked_points(s: &Session, ep: EditPoint) -> Result<Vec<EditPoint>> {
+    let Some(seq) = s.active_sequence() else { return Ok(vec![ep]) };
     let clips = if ep.kind == TrimKind::Roll {
-        let Some((left, right)) = roll_pair(seq, &ep) else { return vec![ep] };
-        crate::commands::linked_roll_pairs(seq, left, right, s.state.linked_selection).into_iter().map(|(l, r)| if ep.out { l } else { r }).collect()
+        let Some((left, right)) = roll_pair(seq, &ep) else { return Ok(vec![ep]) };
+        crate::commands::checked_roll_pairs(s, left, right, s.state.linked_selection)?.into_iter().map(|(l, r)| if ep.out { l } else { r }).collect()
     } else {
         crate::commands::with_links(s, &[ep.clip])
     };
-    clips
+    Ok(clips
         .into_iter()
         .filter(|c| *c == ep.clip || seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| !tr.locked)))
         .map(|clip| EditPoint { clip, ..ep })
-        .collect()
+        .collect())
 }
 
 /// Either side of a rolling cut denotes the same edit, even when selected separately.
@@ -134,7 +134,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = kind_p(p).unwrap_or(TrimKind::Trim);
     s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| EngineError::Other(format!("no clip {}", clip.0)))?;
     let ep = EditPoint { clip, out, kind };
-    let points = linked_points(s, ep);
+    let points = linked_points(s, ep)?;
     if p.get("add").and_then(Value::as_bool).unwrap_or(false) {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let remove = s.state.edit_points.iter().any(|e| same_edge(seq, e, &ep));
@@ -190,7 +190,7 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if let Some((_, ep)) = best {
-            for point in linked_points(s, ep) {
+            for point in linked_points(s, ep)? {
                 if !points.iter().any(|e| same_edge(seq, e, &point)) {
                     points.push(point);
                 }
@@ -256,7 +256,7 @@ fn trim_all_raw(s: &mut Session, delta_for: &dyn Fn(&Sequence, &EditPoint) -> Op
         let Some(delta) = delta_for(seq, ep) else { continue };
         // Each timeline command clamps and edits its linked group together. Do not dispatch it
         // again for the group's other selected edges (which would also ripple later clips twice).
-        let group = linked_points(s, *ep);
+        let group = linked_points(s, *ep)?;
         let (id, params) = match ep.kind {
             TrimKind::Roll => {
                 let Some((l, r)) = roll_pair(seq, ep) else { continue };

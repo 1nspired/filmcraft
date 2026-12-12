@@ -298,10 +298,13 @@ fn slip_selection(s: &mut Session, frames: i64) -> Result<Value> {
             None => groups.push((link, vec![(*c, d)])),
         }
     }
+    let human = !s.agent_bridge.staging;
     s.edit_sequence("Slip", |q, ctx, _| {
+        let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
         for (_, g) in &groups {
             slip_together(q, ctx, g)?;
         }
+        crate::poema_human_trim::protect_gesture(q, protection);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -311,7 +314,13 @@ fn slide_selection(s: &mut Session, frames: i64) -> Result<Value> {
     let d = s.sequence_rate().tick_of(frames);
     let clips = with_links(s, &s.state.selection.clone());
     // one common delta, clamped by the most restrictive member, keeps linked partners in sync
-    s.edit_sequence("Slide", |q, ctx, _| Ok(edit::slide_items(q, &clips, d, ctx)?))?;
+    let human = !s.agent_bridge.staging;
+    s.edit_sequence("Slide", |q, ctx, _| {
+        let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
+        let delta = edit::slide_items(q, &clips, d, ctx)?;
+        crate::poema_human_trim::protect_gesture(q, protection);
+        Ok(delta)
+    })?;
     Ok(Value::Null)
 }
 

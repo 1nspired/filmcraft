@@ -473,12 +473,12 @@ fn stale_saved_sync_fixture(rate: filmcraft_time::FrameRate, nominal: i64) -> (S
 }
 
 #[test]
-fn opening_an_old_stale_sync_file_repairs_only_live_intent_and_keeps_source_and_archive_bytes() {
+fn opening_an_ambiguous_old_sync_file_reports_without_guessing_or_rewriting_source_and_archive() {
     use filmcraft_time::FrameRate;
-    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
         let (source, seq, a, bytes) = stale_saved_sync_fixture(rate, nominal);
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("old-stale.fcproj");
+        let file = dir.path().join("old-ambiguous.fcproj");
         std::fs::write(&file, &bytes).unwrap();
         let mut opened = Session::default();
         opened.prefs.media_analysis.auto_transcribe = false;
@@ -488,27 +488,29 @@ fn opening_an_old_stale_sync_file_repairs_only_live_intent_and_keeps_source_and_
             assert!(result.unwrap_err().to_string().contains("managed file leases are not proved on this platform"));
             assert!(Arc::ptr_eq(&opened.project, &empty));
             assert_eq!(std::fs::read(&file).unwrap(), bytes);
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "platform refusal creates no lock or output file");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             assert!(opened.sequence_history.is_empty());
             continue;
         }
         let result = result.unwrap();
-        assert_eq!(result["linkTimingRepairs"][0]["clips"], 1);
-        assert!(opened.is_dirty());
+        assert_eq!(result["linkTimingUnresolved"][0]["clip"], a.0);
+        assert_eq!(result["linkTimingUnresolved"][0]["code"], "LINK_TIMING_AMBIGUOUS");
+        assert!(result.get("linkTimingRepairs").is_none());
+        assert!(!opened.is_dirty());
         assert_eq!(opened.history.undo.len(), 0);
-        assert_eq!(serde_json::to_vec(opened.project.sequence(seq).unwrap()).unwrap(), serde_json::to_vec(source.project.sequence(seq).unwrap()).unwrap());
+        assert_eq!(serde_json::to_vec(&*opened.project).unwrap(), serde_json::to_vec(&*source.project).unwrap());
         let links = ComponentLinks::read(&opened.project, seq).unwrap().unwrap();
         let group = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
-        assert_eq!(group.sync_offsets[&a.0.to_string()], rate.tick_of(1).0.to_string());
+        assert_eq!(group.sync_offsets[&a.0.to_string()], "0");
         assert_eq!(serde_json::to_vec(&*opened.sequence_history).unwrap(), serde_json::to_vec(&*source.sequence_history).unwrap());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        let copy = dir.path().join("corrected.fcproj");
+        let copy = dir.path().join("unchanged-copy.fcproj");
         opened.execute("file.saveCopy", json!({"path":copy})).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
         let mut reopened = Session::default();
         reopened.prefs.media_analysis.auto_transcribe = false;
         let reply = reopened.execute("file.open", json!({"path":copy})).unwrap();
-        assert!(reply.get("linkTimingRepairs").is_none());
+        assert_eq!(reply["linkTimingUnresolved"], result["linkTimingUnresolved"]);
         assert!(!reopened.is_dirty());
         assert_eq!(ComponentLinks::read(&reopened.project, seq).unwrap().unwrap(), links);
         assert_eq!(serde_json::to_vec(&*reopened.sequence_history).unwrap(), serde_json::to_vec(&*source.sequence_history).unwrap());
@@ -516,7 +518,7 @@ fn opening_an_old_stale_sync_file_repairs_only_live_intent_and_keeps_source_and_
 }
 
 #[test]
-fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rewriting_the_archive() {
+fn restore_of_an_ambiguous_old_snapshot_carries_its_namespace_and_reports_without_rewriting_the_archive() {
     use filmcraft_project::SequenceVersion;
     use filmcraft_time::FrameRate;
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(60000, 1001), 60)] {
@@ -525,8 +527,8 @@ fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rew
         let saved = serde_json::to_vec(&*archive).unwrap();
         let mut p = (*s.project).clone();
         p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += rate.tick_of(1);
-        let repairs = crate::poema_component_links::reconcile_saved_positions(&mut p).unwrap();
-        assert_eq!(repairs.len(), 1);
+        let conflicts = crate::poema_component_links::saved_position_conflicts(&p).unwrap();
+        assert_eq!(conflicts.len(), 1);
         // The selected cut may not silently repair another cut's saved intent.
         let source = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
         let other = p.new_sequence("Other saved cut", filmcraft_project::SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 1, None);
@@ -598,10 +600,10 @@ fn restore_of_an_old_snapshot_carries_its_link_namespace_and_repairs_without_rew
                 json!({"token":token,"sequence":seq.0,"version":1,"stamp":{"created":"2026-12-11T00:00:00Z","diff":{"author":"human","restored_from":1}}}),
             )
             .unwrap();
-        assert_eq!(reply["linkTimingRepairs"][0]["clips"], 1);
+        assert_eq!(reply["linkTimingUnresolved"][0]["code"], "LINK_TIMING_AMBIGUOUS");
         let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
         let group = links.groups.iter().find(|g| g.members.contains(&a.0.to_string())).unwrap();
-        assert_eq!(group.sync_offsets[&a.0.to_string()], rate.tick_of(1).0.to_string());
+        assert_eq!(group.sync_offsets[&a.0.to_string()], "0");
         assert_eq!(serde_json::to_vec(s.project.sequence(seq).unwrap()).unwrap(), serde_json::to_vec(archive.snapshot.sequence(seq).unwrap()).unwrap());
         assert_eq!(serde_json::to_vec(&*s.sequence_history.versions["p_sync|q_sync"][&1]).unwrap(), saved);
         assert_eq!(serde_json::to_vec(s.project.item(other).unwrap()).unwrap(), other_before);
@@ -629,7 +631,7 @@ fn old_position_repair_keeps_existing_zero_clamp_and_microsecond_settlement_inte
                 p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start += Tick(127008);
             }
             let before = serde_json::to_vec(&p).unwrap();
-            assert!(crate::poema_component_links::reconcile_saved_positions(&mut p).unwrap().is_empty());
+            assert!(crate::poema_component_links::saved_position_conflicts(&p).unwrap().is_empty());
             assert_eq!(serde_json::to_vec(&p).unwrap(), before);
         }
     }
@@ -806,6 +808,224 @@ fn coupled_roll_keeps_interior_sound_sync_and_carries_its_baseline_with_the_pict
             assert_eq!(s.history.undo.len(), depth + 1);
             s.execute("edit.undo", json!({})).unwrap();
             assert_eq!(s.project, before);
+        }
+    }
+}
+
+#[test]
+fn every_project_edit_and_merged_edit_registers_timing_before_validation_and_history() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+        let before = s.project.clone();
+        let frame = rate.tick_of(1);
+        for index in 1..=21 {
+            s.edit("Synthetic project-level placement", |p, _| {
+                p.sequence_mut(seq).unwrap().find_item_mut(video[4]).unwrap().1.start += frame;
+                Ok(())
+            })
+            .unwrap();
+            let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+            let g = links.groups.iter().find(|g| g.members.contains(&audio[4].0.to_string())).unwrap();
+            assert_eq!(g.sync_offsets[&audio[4].0.to_string()], (-rate.tick_of(index)).0.to_string());
+        }
+        let after = s.project.clone();
+        for _ in 0..21 {
+            s.undo().unwrap();
+        }
+        assert_eq!(s.project, before);
+        for _ in 0..21 {
+            s.redo().unwrap();
+        }
+        assert_eq!(s.project, after);
+        let depth = s.history.undo.len();
+        for _ in 0..3 {
+            s.edit_merged("Synthetic merged project placement", "sync-drag", |p, _| {
+                p.sequence_mut(seq).unwrap().find_item_mut(video[4]).unwrap().1.start += frame;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(s.history.undo.len(), depth + 1);
+        let links = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+        let g = links.groups.iter().find(|g| g.members.contains(&audio[4].0.to_string())).unwrap();
+        assert_eq!(g.sync_offsets[&audio[4].0.to_string()], (-rate.tick_of(24)).0.to_string());
+        let merged = s.project.clone();
+        s.undo().unwrap();
+        assert_eq!(s.project, after);
+        s.redo().unwrap();
+        assert_eq!(s.project, merged);
+    }
+}
+
+#[test]
+fn keyboard_source_gestures_protect_direct_clips_and_keep_harness_with_exact_redo() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for command in ["timeline.slipLeft", "timeline.slideRight"] {
+            let (mut s, seq, video, _) = delete_fixture(rate, nominal);
+            s.state.linked_selection = false;
+            s.state.selection = vec![video[2]];
+            let mut p = (*s.project).clone();
+            p.sequence_mut(seq).unwrap().find_item_mut(video[2]).unwrap().1.identity.as_mut().unwrap().protection = Some("harness".into());
+            s.project = Arc::new(p);
+            let before = s.project.clone();
+            let depth = s.history.undo.len();
+            s.execute(command, json!({})).unwrap();
+            let after = s.project.clone();
+            let clip = s.active_sequence().unwrap().find_item(video[2]).unwrap().1;
+            let identity = clip.identity.as_ref().unwrap();
+            assert_eq!(identity.protection.as_deref(), Some("harness"));
+            assert_eq!(identity.annotations["poema.humanProtection.v1"], "true");
+            assert_eq!(s.history.undo.len(), depth + 1);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.project, before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.project, after);
+        }
+    }
+}
+
+#[test]
+fn canonical_split_rolls_follow_the_unique_partner_and_share_limits_undo_and_redo() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for split_frames in [-3, 3] {
+            for from_sound in [false, true] {
+                for linked in [false, true] {
+                    for direction in [-1, 1] {
+                        for limited in [false, true] {
+                            let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                            let frame = rate.tick_of(1);
+                            let split = rate.tick_of(split_frames);
+                            let mut project = (*s.project).clone();
+                            let q = project.sequence_mut(seq).unwrap();
+                            for track in q.all_tracks_mut() {
+                                for c in &mut track.items {
+                                    c.source_in = rate.tick_of(nominal);
+                                }
+                            }
+                            q.find_item_mut(audio[3]).unwrap().1.duration += split;
+                            {
+                                let c = q.find_item_mut(audio[4]).unwrap().1;
+                                c.start += split;
+                                c.source_in += split;
+                                c.duration -= split;
+                            }
+                            if limited {
+                                let chosen = if from_sound { video[4] } else { audio[4] };
+                                let c = q.find_item_mut(chosen).unwrap().1;
+                                if direction > 0 {
+                                    c.duration = frame + frame;
+                                } else {
+                                    c.source_in = frame;
+                                }
+                            }
+                            s.project = Arc::new(project);
+                            for n in [3usize, 4] {
+                                s.execute("poema.linkComponents",json!({"clips":[video[n].0,audio[n].0],"id":format!("link_{}",video[n].0),"syncOffsets":{audio[n].0.to_string():rate.tick_of(6).0.to_string()},"provenance":{"fixture":"canonical split roll"}})).unwrap();
+                            }
+                            s.state.linked_selection = linked;
+                            let (left, right) = if from_sound { (audio[3], audio[4]) } else { (video[3], video[4]) };
+                            let before = s.project.clone();
+                            let depth = s.history.undo.len();
+                            let expected_delta = rate.tick_of(direction * if linked && limited { 1 } else { 3 });
+                            let preview = crate::commands::roll_delta(&s, left, right, rate.tick_of(direction * 3)).unwrap();
+                            assert_eq!(preview, expected_delta, "shared smaller limit");
+                            let reply = s.execute("timeline.roll", json!({"left":left.0,"right":right.0,"deltaFrames":direction*3})).unwrap();
+                            assert_eq!(reply["delta"], expected_delta.0);
+                            assert_eq!(reply["pairs"], if linked { 2 } else { 1 });
+                            let after = s.project.clone();
+                            let b = before.sequence(seq).unwrap();
+                            let a = after.sequence(seq).unwrap();
+                            for (l, r, is_sound) in [(video[3], video[4], false), (audio[3], audio[4], true)] {
+                                let moved = linked || from_sound == is_sound;
+                                let d = if moved { expected_delta } else { Tick::ZERO };
+                                let old_l = b.find_item(l).unwrap().1;
+                                let old_r = b.find_item(r).unwrap().1;
+                                let new_l = a.find_item(l).unwrap().1;
+                                let new_r = a.find_item(r).unwrap().1;
+                                assert_eq!(new_l.end(), old_l.end() + d);
+                                assert_eq!(new_r.start, old_r.start + d);
+                                assert_eq!(new_l.duration, old_l.duration + d);
+                                assert_eq!(new_r.duration, old_r.duration - d);
+                                assert_eq!(new_r.source_in, old_r.source_in + d);
+                            }
+                            if linked {
+                                assert_eq!(
+                                    ComponentLinks::read(&after, seq).unwrap(),
+                                    ComponentLinks::read(&before, seq).unwrap(),
+                                    "linked J/L roll retains baseline and sync"
+                                );
+                                assert_eq!(
+                                    a.find_item(audio[4]).unwrap().1.start - a.find_item(video[4]).unwrap().1.start,
+                                    b.find_item(audio[4]).unwrap().1.start - b.find_item(video[4]).unwrap().1.start
+                                );
+                            }
+                            assert_eq!(s.history.undo.len(), depth + 1);
+                            s.execute("edit.undo", json!({})).unwrap();
+                            assert_eq!(s.project, before);
+                            s.execute("edit.redo", json!({})).unwrap();
+                            assert_eq!(s.project, after);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_split_rolls_keep_the_existing_rule_and_locked_partners_remain_skipped() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for managed in [false, true] {
+            for split_frames in [-3, 0, 3] {
+                let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+                let split = rate.tick_of(split_frames);
+                let mut p = (*s.project).clone();
+                let q = p.sequence_mut(seq).unwrap();
+                for track in q.all_tracks_mut() {
+                    for clip in &mut track.items {
+                        clip.source_in = rate.tick_of(nominal);
+                    }
+                }
+                q.find_item_mut(audio[3]).unwrap().1.duration += split;
+                {
+                    let c = q.find_item_mut(audio[4]).unwrap().1;
+                    c.start += split;
+                    c.source_in += split;
+                    c.duration -= split;
+                }
+                if !managed {
+                    p.item_mut(seq).unwrap().metadata.remove(COMPONENT_LINKS_KEY);
+                }
+                s.project = Arc::new(p);
+                if managed {
+                    for n in [3usize, 4] {
+                        s.execute("poema.linkComponents",json!({"clips":[video[n].0,audio[n].0],"id":format!("link_{}",video[n].0),"syncOffsets":{audio[n].0.to_string():"0"},"provenance":{"fixture":"locked split"}})).unwrap();
+                    }
+                    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0].locked = true;
+                }
+                let before = s.project.clone();
+                let reply = s.execute("timeline.roll", json!({"left":video[3].0,"right":video[4].0,"deltaFrames":3})).unwrap();
+                assert_eq!(reply["pairs"], if !managed && split_frames == 0 { 2 } else { 1 });
+                let after = s.project.clone();
+                if managed {
+                    assert_eq!(after.sequence(seq).unwrap().audio_tracks[0], before.sequence(seq).unwrap().audio_tracks[0]);
+                    let links = ComponentLinks::read(&after, seq).unwrap().unwrap();
+                    let g = links.groups.iter().find(|g| g.members.contains(&audio[4].0.to_string())).unwrap();
+                    assert_eq!(
+                        g.sync_offsets[&audio[4].0.to_string()],
+                        (-rate.tick_of(3)).0.to_string(),
+                        "locked sound partner: existing picture-only head sign"
+                    );
+                }
+                s.undo().unwrap();
+                assert_eq!(s.project, before);
+                s.redo().unwrap();
+                assert_eq!(s.project, after);
+            }
         }
     }
 }

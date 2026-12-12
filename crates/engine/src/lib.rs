@@ -1146,10 +1146,23 @@ impl Session {
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_link_timing(label, true, f)
+    }
+
+    /// Publish an engine-checked preview or archived snapshot verbatim. Its
+    /// intent was registered while staging; live/target differences are not edits.
+    pub(crate) fn edit_snapshot<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_link_timing(label, false, f)
+    }
+
+    fn edit_with_link_timing<R>(&mut self, label: &str, reconcile_links: bool, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         project_owner::writable(self)?;
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
+        if reconcile_links {
+            crate::poema_component_links::reconcile_project(&mut p, &self.project)?;
+        }
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
@@ -1178,6 +1191,7 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
+        crate::poema_component_links::reconcile_project(&mut p, &self.project)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         self.project = Arc::new(p);
@@ -1319,7 +1333,6 @@ impl Session {
                 crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
                 crate::poema_captions::reconcile_deletion(p, &previous_project, seq_id)?;
             }
-            crate::poema_component_links::reconcile_positions(p, &previous_project, seq_id)?;
             crate::poema_track_curve::reconcile_human(p, &previous_project, seq_id, human)?;
             crate::poema_replace::reconcile_human(p, &previous_project, seq_id, human)?;
             p.next_id = next;
