@@ -105,10 +105,67 @@ pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &fil
         else {
             continue;
         };
-        if std::sync::Arc::ptr_eq(old, new) {
+        if std::sync::Arc::ptr_eq(old, new)
+            && before.item(seq).map(|i| i.metadata.get(COMPONENT_LINKS_KEY)) == p.item(seq).map(|i| i.metadata.get(COMPONENT_LINKS_KEY))
+            && before.item(seq).map(|i| i.metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY))
+                == p.item(seq).map(|i| i.metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY))
+        {
             continue;
         }
         reconcile_positions(p, before, seq)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn unresolved_edit() -> crate::EngineError {
+    bad(CMD, "Register this linked pair's sync or unlink it before changing its relationship or rebuilding its group.")
+}
+
+/// Check the OLD unresolved groups before validating the new canonical graph.
+/// A rebuilt group may have a different native id or member list, so iterating
+/// only the new graph can silently lose its unresolved registration.
+pub(crate) fn guard_unresolved(p: &filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId, registered: &BTreeSet<String>) -> Result<()> {
+    let unresolved: BTreeSet<String> = saved_sequence_conflicts(before, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    let old = state(before, seq)?;
+    let raw = p.item(seq).and_then(|i| i.metadata.get(COMPONENT_LINKS_KEY)).ok_or_else(unresolved_edit)?;
+    if raw.len() > 65536 {
+        return Err(unresolved_edit());
+    }
+    let next: ComponentLinks = serde_json::from_str(raw).map_err(|_| unresolved_edit())?;
+    let old_q = before.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
+    for group in old.groups.iter().filter(|g| unresolved.contains(&g.id) && !registered.contains(&g.native)) {
+        if next.groups.iter().find(|g| g.native == group.native) != Some(group) {
+            return Err(unresolved_edit());
+        }
+        let physical: BTreeSet<_> = q
+            .all_tracks()
+            .flat_map(|t| &t.items)
+            .filter(|c| c.link.map(|id| id.to_string()).as_ref() == Some(&group.native))
+            .map(|c| c.id.0.to_string())
+            .collect();
+        if physical != group.members.iter().cloned().collect() {
+            return Err(unresolved_edit());
+        }
+        let mut deltas = Vec::new();
+        for member in &group.members {
+            let id = ClipId(link_address(member).map_err(|_| unresolved_edit())?);
+            let (_, old) = old_q.find_item(id).ok_or_else(unresolved_edit)?;
+            let (_, new) = q.find_item(id).ok_or_else(unresolved_edit)?;
+            if (old.item, old.speed, old.reverse, old.frame_hold) != (new.item, new.speed, new.reverse, new.frame_hold) {
+                return Err(unresolved_edit());
+            }
+            deltas.push((new.source_in - old.source_in, new.start - old.start, old.speed));
+        }
+        // Tail changes leave the head relationship alone. Fully coupled head
+        // trims/slips change every source clock and record address equally.
+        // Record-only moves retain #95's existing policy pending Joe's ruling.
+        if deltas.iter().any(|(source, _, _)| *source != Tick::ZERO) && deltas.iter().any(|d| d != &deltas[0]) {
+            return Err(unresolved_edit());
+        }
     }
     Ok(())
 }
@@ -120,6 +177,7 @@ pub(crate) fn reconcile_project(p: &mut filmcraft_project::Project, before: &fil
 /// use this inside the gesture's existing clone-and-check and Undo transaction.
 pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &filmcraft_project::Project, seq: ItemId) -> Result<()> {
     let Some(old) = ComponentLinks::read(before, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
+    guard_unresolved(p, before, seq, &BTreeSet::new())?;
     let Some(mut links) = ComponentLinks::read(p, seq).map_err(crate::EngineError::Other)? else { return Ok(()) };
     let old_q = before.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
     let q = p.sequence(seq).ok_or(crate::EngineError::NoSequence)?;
@@ -139,25 +197,6 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
     for group in &mut links.groups {
         let Some(prior) = old_groups.get(&group.native).copied().filter(|g| group.members.iter().all(|id| g.offsets.contains_key(id))) else { continue };
         if unresolved.contains(&prior.id) {
-            let source_changed = group.members.iter().any(|member| {
-                let Ok(id) = link_address(member) else { return true };
-                match (old_q.find_item(ClipId(id)), q.find_item(ClipId(id))) {
-                    (Some((_, o)), Some((_, n))) => {
-                        (o.item, o.source_in, o.duration, o.source_end_offset, o.speed) != (n.item, n.source_in, n.duration, n.source_end_offset, n.speed)
-                    }
-                    _ => true,
-                }
-            });
-            // Explicit unlink and checked deletion may remove members. The
-            // surviving members keep their own exact saved fields; comparing
-            // complete map cardinality would turn unlink into a refusal.
-            let registration_changed = group
-                .members
-                .iter()
-                .any(|member| group.offsets.get(member) != prior.offsets.get(member) || group.sync_offsets.get(member) != prior.sync_offsets.get(member));
-            if source_changed || registration_changed {
-                return Err(bad(CMD, "Register this linked pair's sync or unlink it before changing its source window."));
-            }
             marks.insert(group.native.clone());
             continue; // Actual record geometry carries; neither saved reading is chosen.
         }
@@ -443,7 +482,8 @@ pub(crate) fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     if !clips.iter().any(|id| prior.groups.iter().any(|g| g.members.contains(&id.to_string()))) {
         return Ok(json!({"changed":[]}));
     }
-    s.edit("Unlink components", move |p, _| {
+    s.edit_snapshot("Unlink components", move |p, _| {
+        let unresolved: BTreeSet<_> = saved_sequence_conflicts(p, seq)?.into_iter().filter_map(|c| c["group"].as_str().map(str::to_owned)).collect();
         let mut state = state(p, seq)?;
         let mut changed = vec![];
         for id in clips {
@@ -468,6 +508,10 @@ pub(crate) fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         store(p, seq, &state)?;
+        let mut marks = filmcraft_project::link_timing_marks(p, seq).map_err(crate::EngineError::Other)?;
+        marks.extend(state.groups.iter().filter(|g| unresolved.contains(&g.id)).map(|g| g.native.clone()));
+        marks.retain(|id| state.groups.iter().any(|g| &g.native == id));
+        store_marks(p, seq, &marks)?;
         Ok(json!({"changed":changed}))
     })
 }

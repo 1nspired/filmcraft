@@ -231,6 +231,7 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
     let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let clip = ClipId(request.clip);
     s.edit_snapshot("Set linked sound sync offset", move |p, _| {
+        let before = p.clone();
         let mut q = p.sequence(sequence).ok_or(EngineError::NoSequence)?.clone();
         neutral(&q)?;
         if !q.audio_crossfades.is_empty() || !q.program_transitions.is_empty() || i128::from(offset.0).abs() > i128::from(q.settings.frame_rate.tick_of(240).0) + i128::from(MICRO / 2) {
@@ -277,6 +278,9 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
         p.next_id = next;
         *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
         save_links(p, sequence, &links)?;
+        // Registering this pair must not incidentally rebuild a different
+        // unresolved pair whose sound the new placement would overwrite.
+        crate::poema_component_links::guard_unresolved(p, &before, sequence, &std::collections::BTreeSet::from([resolved.clone()]))?;
         let mut marks = filmcraft_project::link_timing_marks(p, sequence).map_err(EngineError::Other)?;
         marks.remove(&resolved);
         crate::poema_component_links::store_marks(p, sequence, &marks)?;
