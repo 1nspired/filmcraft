@@ -886,6 +886,84 @@ fn keyboard_source_gestures_protect_direct_clips_and_keep_harness_with_exact_red
     }
 }
 
+fn assert_split_roll(rate: filmcraft_time::FrameRate, nominal: i64, split_frames: i64, from_sound: bool, linked: bool, direction: i64, limited: bool) {
+    let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
+    let frame = rate.tick_of(1);
+    let split = rate.tick_of(split_frames);
+    let mut project = (*s.project).clone();
+    let q = project.sequence_mut(seq).unwrap();
+    for track in q.all_tracks_mut() {
+        for c in &mut track.items {
+            c.source_in = rate.tick_of(nominal);
+        }
+    }
+    q.find_item_mut(audio[3]).unwrap().1.duration += split;
+    {
+        let c = q.find_item_mut(audio[4]).unwrap().1;
+        c.start += split;
+        c.source_in += split;
+        c.duration -= split;
+    }
+    if limited {
+        let chosen = if from_sound { video[4] } else { audio[4] };
+        if direction > 0 {
+            q.find_item_mut(chosen).unwrap().1.duration = frame + frame;
+        } else {
+            // Generated media permits negative source clocks;
+            // use real clip room: at least one frame remains.
+            let chosen_left = if from_sound { video[3] } else { audio[3] };
+            let end = {
+                let c = q.find_item_mut(chosen_left).unwrap().1;
+                c.duration = frame + frame;
+                c.end()
+            };
+            q.find_item_mut(chosen).unwrap().1.start = end;
+        }
+    }
+    s.project = Arc::new(project);
+    for n in [3usize, 4] {
+        s.execute("poema.linkComponents",json!({"clips":[video[n].0,audio[n].0],"id":format!("link_{}",video[n].0),"syncOffsets":{audio[n].0.to_string():rate.tick_of(6).0.to_string()},"provenance":{"fixture":"canonical split roll"}})).unwrap();
+    }
+    s.state.linked_selection = linked;
+    let (left, right) = if from_sound { (audio[3], audio[4]) } else { (video[3], video[4]) };
+    let before = s.project.clone();
+    let depth = s.history.undo.len();
+    let expected_delta = rate.tick_of(direction * if linked && limited { 1 } else { 3 });
+    let preview = crate::commands::roll_delta(&s, left, right, rate.tick_of(direction * 3)).unwrap();
+    assert_eq!(preview, expected_delta, "shared smaller limit");
+    let reply = s.execute("timeline.roll", json!({"left":left.0,"right":right.0,"deltaFrames":direction*3})).unwrap();
+    assert_eq!(reply["delta"], expected_delta.0);
+    assert_eq!(reply["pairs"], if linked { 2 } else { 1 });
+    let after = s.project.clone();
+    let b = before.sequence(seq).unwrap();
+    let a = after.sequence(seq).unwrap();
+    for (l, r, is_sound) in [(video[3], video[4], false), (audio[3], audio[4], true)] {
+        let moved = linked || from_sound == is_sound;
+        let d = if moved { expected_delta } else { Tick::ZERO };
+        let old_l = b.find_item(l).unwrap().1;
+        let old_r = b.find_item(r).unwrap().1;
+        let new_l = a.find_item(l).unwrap().1;
+        let new_r = a.find_item(r).unwrap().1;
+        assert_eq!(new_l.end(), old_l.end() + d);
+        assert_eq!(new_r.start, old_r.start + d);
+        assert_eq!(new_l.duration, old_l.duration + d);
+        assert_eq!(new_r.duration, old_r.duration - d);
+        assert_eq!(new_r.source_in, old_r.source_in + d);
+    }
+    if linked {
+        assert_eq!(ComponentLinks::read(&after, seq).unwrap(), ComponentLinks::read(&before, seq).unwrap(), "linked J/L roll retains baseline and sync");
+        assert_eq!(
+            a.find_item(audio[4]).unwrap().1.start - a.find_item(video[4]).unwrap().1.start,
+            b.find_item(audio[4]).unwrap().1.start - b.find_item(video[4]).unwrap().1.start
+        );
+    }
+    assert_eq!(s.history.undo.len(), depth + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project, after);
+}
+
 #[test]
 fn canonical_split_rolls_follow_the_unique_partner_and_share_limits_undo_and_redo() {
     use filmcraft_time::FrameRate;
@@ -895,85 +973,7 @@ fn canonical_split_rolls_follow_the_unique_partner_and_share_limits_undo_and_red
                 for linked in [false, true] {
                     for direction in [-1, 1] {
                         for limited in [false, true] {
-                            let (mut s, seq, video, audio) = delete_fixture(rate, nominal);
-                            let frame = rate.tick_of(1);
-                            let split = rate.tick_of(split_frames);
-                            let mut project = (*s.project).clone();
-                            let q = project.sequence_mut(seq).unwrap();
-                            for track in q.all_tracks_mut() {
-                                for c in &mut track.items {
-                                    c.source_in = rate.tick_of(nominal);
-                                }
-                            }
-                            q.find_item_mut(audio[3]).unwrap().1.duration += split;
-                            {
-                                let c = q.find_item_mut(audio[4]).unwrap().1;
-                                c.start += split;
-                                c.source_in += split;
-                                c.duration -= split;
-                            }
-                            if limited {
-                                let chosen = if from_sound { video[4] } else { audio[4] };
-                                if direction > 0 {
-                                    q.find_item_mut(chosen).unwrap().1.duration = frame + frame;
-                                } else {
-                                    // Generated media permits negative source clocks;
-                                    // use real clip room: at least one frame remains.
-                                    let chosen_left = if from_sound { video[3] } else { audio[3] };
-                                    let end = {
-                                        let c = q.find_item_mut(chosen_left).unwrap().1;
-                                        c.duration = frame + frame;
-                                        c.end()
-                                    };
-                                    q.find_item_mut(chosen).unwrap().1.start = end;
-                                }
-                            }
-                            s.project = Arc::new(project);
-                            for n in [3usize, 4] {
-                                s.execute("poema.linkComponents",json!({"clips":[video[n].0,audio[n].0],"id":format!("link_{}",video[n].0),"syncOffsets":{audio[n].0.to_string():rate.tick_of(6).0.to_string()},"provenance":{"fixture":"canonical split roll"}})).unwrap();
-                            }
-                            s.state.linked_selection = linked;
-                            let (left, right) = if from_sound { (audio[3], audio[4]) } else { (video[3], video[4]) };
-                            let before = s.project.clone();
-                            let depth = s.history.undo.len();
-                            let expected_delta = rate.tick_of(direction * if linked && limited { 1 } else { 3 });
-                            let preview = crate::commands::roll_delta(&s, left, right, rate.tick_of(direction * 3)).unwrap();
-                            assert_eq!(preview, expected_delta, "shared smaller limit");
-                            let reply = s.execute("timeline.roll", json!({"left":left.0,"right":right.0,"deltaFrames":direction*3})).unwrap();
-                            assert_eq!(reply["delta"], expected_delta.0);
-                            assert_eq!(reply["pairs"], if linked { 2 } else { 1 });
-                            let after = s.project.clone();
-                            let b = before.sequence(seq).unwrap();
-                            let a = after.sequence(seq).unwrap();
-                            for (l, r, is_sound) in [(video[3], video[4], false), (audio[3], audio[4], true)] {
-                                let moved = linked || from_sound == is_sound;
-                                let d = if moved { expected_delta } else { Tick::ZERO };
-                                let old_l = b.find_item(l).unwrap().1;
-                                let old_r = b.find_item(r).unwrap().1;
-                                let new_l = a.find_item(l).unwrap().1;
-                                let new_r = a.find_item(r).unwrap().1;
-                                assert_eq!(new_l.end(), old_l.end() + d);
-                                assert_eq!(new_r.start, old_r.start + d);
-                                assert_eq!(new_l.duration, old_l.duration + d);
-                                assert_eq!(new_r.duration, old_r.duration - d);
-                                assert_eq!(new_r.source_in, old_r.source_in + d);
-                            }
-                            if linked {
-                                assert_eq!(
-                                    ComponentLinks::read(&after, seq).unwrap(),
-                                    ComponentLinks::read(&before, seq).unwrap(),
-                                    "linked J/L roll retains baseline and sync"
-                                );
-                                assert_eq!(
-                                    a.find_item(audio[4]).unwrap().1.start - a.find_item(video[4]).unwrap().1.start,
-                                    b.find_item(audio[4]).unwrap().1.start - b.find_item(video[4]).unwrap().1.start
-                                );
-                            }
-                            assert_eq!(s.history.undo.len(), depth + 1);
-                            s.execute("edit.undo", json!({})).unwrap();
-                            assert_eq!(s.project, before);
-                            s.execute("edit.redo", json!({})).unwrap();
-                            assert_eq!(s.project, after);
+                            assert_split_roll(rate, nominal, split_frames, from_sound, linked, direction, limited);
                         }
                     }
                 }
