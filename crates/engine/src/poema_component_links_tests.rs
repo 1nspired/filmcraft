@@ -1458,3 +1458,48 @@ fn an_explicit_link_off_clear_does_not_change_unmanaged_selection_behavior() {
     assert!(s.project.sequence(sequence).unwrap().find_item(picture).is_none());
     assert!(s.project.sequence(sequence).unwrap().find_item(audio).is_none());
 }
+
+#[test]
+fn deleting_one_ambiguous_sound_keeps_every_surviving_registration_and_flag() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for remove_extra in [false, true] {
+            let (mut s, seq, audio, _) = stale_saved_sync_fixture(rate, nominal);
+            let mut p = (*s.project).clone();
+            let mut links = ComponentLinks::read(&p, seq).unwrap().unwrap();
+            let group = links.groups.iter_mut().find(|g| g.members.contains(&audio.0.to_string())).unwrap();
+            let q = p.sequence(seq).unwrap();
+            let extra = q.audio_tracks[1].items[0].clone();
+            let picture = group.members.iter().map(|id| ClipId(id.parse().unwrap())).find(|id| *id != audio).unwrap();
+            let picture_start = q.find_item(picture).unwrap().1.start;
+            group.members.push(extra.id.0.to_string());
+            group.offsets.insert(extra.id.0.to_string(), (extra.start - picture_start).0.to_string());
+            group.sync_offsets.insert(extra.id.0.to_string(), "0".into());
+            let original = group.clone();
+            p.sequence_mut(seq).unwrap().find_item_mut(extra.id).unwrap().1.link = Some(group.native.parse().unwrap());
+            p.item_mut(seq).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+            crate::poema_component_links::store_marks(&mut p, seq, &std::collections::BTreeSet::from([original.native.clone()])).unwrap();
+            s.project = Arc::new(p);
+            let before = s.project.clone();
+            let selected = if remove_extra { extra.id } else { audio };
+            s.execute("edit.clear", json!({"clip":selected.0,"linked":false})).unwrap();
+            let after = s.project.clone();
+            let mut expected = original.clone();
+            expected.members.retain(|id| id != &selected.0.to_string());
+            expected.offsets.remove(&selected.0.to_string());
+            expected.sync_offsets.remove(&selected.0.to_string());
+            assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap().groups.iter().find(|g| g.native == original.native), Some(&expected));
+            assert_eq!(
+                after.item(seq).unwrap().metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY),
+                before.item(seq).unwrap().metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY)
+            );
+            assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+            s.undo().unwrap();
+            assert_eq!(s.project, before);
+            s.redo().unwrap();
+            assert_eq!(s.project, after);
+            let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+            assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+        }
+    }
+}
