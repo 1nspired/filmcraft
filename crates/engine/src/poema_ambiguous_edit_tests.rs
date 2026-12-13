@@ -14,10 +14,10 @@ fn subject(rate: FrameRate, nominal: i64) -> (Session, ItemId, ClipId, ClipId) {
 }
 
 #[test]
-fn unresolved_groups_cannot_be_partly_removed_split_replaced_or_reregistered_by_an_edit() {
+fn unresolved_groups_refuse_rebuilds_but_allow_complete_unlinked_member_deletion() {
     for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::FPS_29_97, 30), (FrameRate::FPS_59_94, 60)] {
         for family in ["excise", "lift-range", "blade", "blade-no-identity", "lift", "remove", "replace", "registration"] {
-            let (mut s, seq, video, _) = subject(rate, nominal);
+            let (mut s, seq, video, audio) = subject(rate, nominal);
             if family == "blade-no-identity" {
                 std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(video).unwrap().1.identity = None;
             }
@@ -50,6 +50,28 @@ fn unresolved_groups_cannot_be_partly_removed_split_replaced_or_reregistered_by_
                     Ok(serde_json::Value::Null)
                 }),
             };
+            if matches!(family, "lift" | "remove") {
+                // Joe's later delete ruling admits a COMPLETE member with
+                // links OFF; this is not the source-fragment rebuild above.
+                result.unwrap();
+                let after = s.project.clone();
+                assert!(after.sequence(seq).unwrap().find_item(video).is_none());
+                let mut expected = before.sequence(seq).unwrap().find_item(audio).unwrap().1.clone();
+                expected.link = None;
+                assert_eq!(after.sequence(seq).unwrap().find_item(audio).unwrap().1, &expected);
+                let mut links = ComponentLinks::read(&before, seq).unwrap().unwrap();
+                links.groups.retain(|g| !g.members.contains(&video.0.to_string()));
+                assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap(), links);
+                assert_eq!(s.history.undo.len(), depth + 1);
+                s.undo().unwrap();
+                assert_eq!(s.project, before);
+                assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+                s.redo().unwrap();
+                assert_eq!(s.project, after);
+                let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+                assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+                continue;
+            }
             let error = result.unwrap_err().to_string();
             assert!(error.contains("Register this linked pair's sync or unlink it"), "{rate:?} {family}: {error}");
             assert_eq!(s.project, before, "{family}: complete graph unchanged");
