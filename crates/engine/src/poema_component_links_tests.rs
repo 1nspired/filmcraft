@@ -1396,3 +1396,65 @@ fn unlinking_one_sound_of_an_ambiguous_group_keeps_survivors_registered_and_flag
         assert_eq!(s.project, after);
     }
 }
+
+#[test]
+fn ambiguous_link_off_whole_member_delete_is_not_a_guessed_registration() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for sound in [false, true] {
+            for door in ["edit.clear", "timeline.delete"] {
+                for explicit in [false, true] {
+                    let (mut s, seq, audio, _) = stale_saved_sync_fixture(rate, nominal);
+                    let prior = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+                    let group = prior.groups.iter().find(|g| g.members.contains(&audio.0.to_string())).unwrap();
+                    let picture = group.members.iter().map(|m| ClipId(m.parse().unwrap())).find(|id| *id != audio).unwrap();
+                    let selected = if sound { audio } else { picture };
+                    let kept = if sound { picture } else { audio };
+                    s.state.linked_selection = explicit;
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    let mut params = json!({"clip":selected.0});
+                    if explicit {
+                        params["linked"] = json!(false);
+                    }
+                    s.execute(door, params).unwrap();
+                    let after = s.project.clone();
+                    assert!(after.sequence(seq).unwrap().find_item(selected).is_none());
+                    let mut expected = before.sequence(seq).unwrap().find_item(kept).unwrap().1.clone();
+                    expected.link = None;
+                    assert_eq!(after.sequence(seq).unwrap().find_item(kept).unwrap().1, &expected);
+                    let mut expected_links = prior.clone();
+                    expected_links.groups.retain(|g| g.id != group.id);
+                    assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap(), expected_links);
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.undo().unwrap();
+                    assert_eq!(s.project, before);
+                    assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+                    s.redo().unwrap();
+                    assert_eq!(s.project, after);
+                    let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+                    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_explicit_link_off_clear_does_not_change_unmanaged_selection_behavior() {
+    let (mut s, _, _, _) = fixture();
+    let sequence = s.state.active_sequence.unwrap();
+    let q = s.project.sequence(sequence).unwrap();
+    let picture = q.video_tracks[0].items[0].id;
+    let audio = q.audio_tracks[0].items[0].id;
+    let mut p = (*s.project).clone();
+    for id in [picture, audio] {
+        p.sequence_mut(sequence).unwrap().find_item_mut(id).unwrap().1.link = Some(922);
+    }
+    s.project = Arc::new(p);
+    assert!(!s.project.item(sequence).unwrap().metadata.contains_key(COMPONENT_LINKS_KEY));
+    s.state.linked_selection = true;
+    s.execute("edit.clear", json!({"clip":picture.0,"linked":false})).unwrap();
+    assert!(s.project.sequence(sequence).unwrap().find_item(picture).is_none());
+    assert!(s.project.sequence(sequence).unwrap().find_item(audio).is_none());
+}

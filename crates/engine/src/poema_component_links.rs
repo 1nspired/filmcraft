@@ -14,7 +14,7 @@ pub(crate) struct TimingIntent {
 }
 pub(crate) fn command_timing(id: &str, p: &Value, linked: bool) -> TimingIntent {
     let unlinked = match id {
-        "timeline.move" | "timeline.trim" => !p.get("linked").and_then(Value::as_bool).unwrap_or(linked),
+        "timeline.move" | "timeline.trim" | "edit.clear" | "timeline.delete" => !p.get("linked").and_then(Value::as_bool).unwrap_or(linked),
         "timeline.roll" => !linked || p.get("followLinks").and_then(Value::as_bool) == Some(false),
         "poema.trimComponents" => p.get("unlinked").and_then(Value::as_bool) == Some(true),
         _ if id.starts_with("poema.") || id.starts_with("agent.") => false,
@@ -162,10 +162,13 @@ pub(crate) fn guard_unresolved(
     let old_ids: BTreeSet<_> = old_q.all_tracks().flat_map(|t| &t.items).map(|c| c.id).collect();
     let minted: Vec<_> = q.all_tracks().flat_map(|t| &t.items).filter(|c| !old_ids.contains(&c.id)).collect();
     for group in old.groups.iter().filter(|g| unresolved.contains(&g.id) && !registered.contains(&g.native)) {
-        // Complete deletion retires the group, not its registered reading. A
-        // replacement or fragment with a surviving member/lineage is not deletion.
+        // Whole-member deletion is not a new registration. Linked selection
+        // removes the pair; link OFF may remove a complete member and use the
+        // existing deletion algebra to narrow or dissolve its group. Source
+        // fragments/replacements remain a refused rebuild, even with links OFF.
         let whole_removed = group.members.iter().all(|m| link_address(m).is_ok_and(|id| q.find_item(ClipId(id)).is_none()));
-        if intent.whole_delete && whole_removed {
+        let any_removed = group.members.iter().any(|m| link_address(m).is_ok_and(|id| q.find_item(ClipId(id)).is_none()));
+        if intent.whole_delete && (whole_removed || intent.unlinked && any_removed) {
             let descendant = minted.iter().any(|c| {
                 c.identity.as_ref().and_then(|i| i.parent.as_deref()).is_some_and(|parent| {
                     group
@@ -176,8 +179,32 @@ pub(crate) fn guard_unresolved(
                         .any(|(_, old)| old.identity.as_ref().is_some_and(|i| i.id == parent))
                 })
             });
-            if descendant || next.groups.iter().find(|g| g.native == group.native).is_some_and(|g| g != group) {
+            let mut remaining = group.clone();
+            remaining.members.retain(|m| link_address(m).is_ok_and(|id| q.find_item(ClipId(id)).is_some()));
+            remaining.offsets.retain(|m, _| remaining.members.contains(m));
+            remaining.sync_offsets.retain(|m, _| remaining.members.contains(m));
+            let has_picture = remaining
+                .members
+                .iter()
+                .filter_map(|m| link_address(m).ok())
+                .filter_map(|id| q.find_item(ClipId(id)))
+                .any(|(t, _)| q.track(t).is_some_and(|t| t.kind == TrackKind::Video));
+            let narrowed = if has_picture && remaining.members.len() >= 2 { Some(&remaining) } else { None };
+            let stored = next.groups.iter().find(|g| g.native == group.native);
+            // The first call precedes deletion cleanup, the second follows it.
+            // Neither side may invent an offset, id or provenance.
+            if descendant || stored != Some(group) && stored != narrowed {
                 return Err(unresolved_edit());
+            }
+            for member in &remaining.members {
+                let id = ClipId(link_address(member).map_err(|_| unresolved_edit())?);
+                let (_, old) = old_q.find_item(id).ok_or_else(unresolved_edit)?;
+                let (_, new) = q.find_item(id).ok_or_else(unresolved_edit)?;
+                if (old.item, old.source_in, old.source_out(), old.speed, old.reverse, old.frame_hold)
+                    != (new.item, new.source_in, new.source_out(), new.speed, new.reverse, new.frame_hold)
+                {
+                    return Err(unresolved_edit());
+                }
             }
             continue;
         }
