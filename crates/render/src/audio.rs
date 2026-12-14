@@ -196,12 +196,24 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
 }
 
+// Legacy delaySamples uses Math.round: an exact half goes to the later
+// sample, including for a negative source clock. Never round a frame duration
+// and accumulate it. Quantize each absolute edge once, in integer ticks.
+fn nearest_sample(time: Tick, sr: u32) -> i64 {
+    let unit = i128::from(TICKS_PER_SECOND);
+    ((i128::from(time.0) * i128::from(sr) + unit / 2).div_euclid(unit)) as i64
+}
+
+pub(crate) fn record_sample(item: &TrackItem, edge: Tick, sr: u32) -> i64 {
+    if item.identity.is_some() { nearest_sample(edge, sr) } else { edge.to_units_floor(i64::from(sr)) }
+}
+
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
 fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
     let Window { start, frames, sr } = win;
-    let item_s0 = item.start.to_units_floor(sr as i64);
-    let item_s1 = item.end().to_units_floor(sr as i64);
+    let item_s0 = record_sample(item, item.start, sr);
+    let item_s1 = record_sample(item, item.end(), sr);
     let a0 = start.max(item_s0);
     let a1 = (start + frames as i64).min(item_s1);
     if a1 <= a0 {
@@ -385,8 +397,8 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         return None;
     }
     let mut out = [vec![0.0f32; frames], vec![0.0f32; frames]];
-    let a0 = start.max(item.start.to_units_floor(sr as i64));
-    let a1 = (start + frames as i64).min(item.end().to_units_floor(sr as i64));
+    let a0 = start.max(record_sample(item, item.start, sr));
+    let a1 = (start + frames as i64).min(record_sample(item, item.end(), sr));
     if a1 > a0 {
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
@@ -433,18 +445,18 @@ fn read_speed(item: &TrackItem) -> f64 {
 /// the clip.
 fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
     let mut out = vec![vec![0.0f32; len]; w];
-    let item_s0 = item.start.to_units_floor(sr as i64);
+    let item_s0 = record_sample(item, item.start, sr);
     let item_s1 = if item.source_end_offset.0 < 0 {
         let span = (item.source_out() - item.source_in).0;
         let audible = Tick((span as f64 / item.speed.abs().max(1e-6)).ceil() as i64);
         // Source-out is exclusive in continuous source time. Keep every
         // output sample point before it, including the last fractional sample;
-        // the record window itself retains the existing floor clock.
+        // the record end still bounds the audible window.
         let end = (item.start + audible).min(item.end());
         let floor = end.to_units_floor(sr as i64);
-        (floor + i64::from(Tick::from_units(floor, sr as i64) < end)).min(item.end().to_units_floor(sr as i64))
+        (floor + i64::from(Tick::from_units(floor, sr as i64) < end)).min(record_sample(item, item.end(), sr))
     } else {
-        item.end().to_units_floor(sr as i64)
+        record_sample(item, item.end(), sr)
     };
     let a0 = x0.max(item_s0);
     let a1 = (x0 + len as i64).min(item_s1);
@@ -478,13 +490,7 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
                 for (channel, ch) in raw.channels.iter().enumerate() {
                     for i in 0..n {
                         let source = item.source_time_at(Tick::from_units(a0 + i as i64, sr as i64));
-                        // Exact integer ratio: no floating phase accumulation.
-                        // Half-up is deterministic; the five NTSC frame
-                        // residues at48k never contain a half-sample tie.
-                        let scaled = i128::from(source.0) * i128::from(sr);
-                        let unit = i128::from(TICKS_PER_SECOND);
-                        let nearest = scaled.div_euclid(unit) + i128::from(2 * scaled.rem_euclid(unit) >= unit);
-                        let index = (nearest - i128::from(first)).max(0) as usize;
+                        let index = nearest_sample(source, sr).saturating_sub(first).max(0) as usize;
                         b.channels[channel][i] = ch.get(index).copied().unwrap_or(0.0);
                     }
                 }

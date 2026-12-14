@@ -103,7 +103,7 @@ fn poema_ntsc_source_and_record_phases_read_the_nearest_whole_sample() {
     for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
         for source_frame in 50..55 {
             for record_frame in 0..5 {
-                let record_first = record_frame * SR * rate.den / rate.num;
+                let record_first = (record_frame * SR * rate.den + rate.num / 2) / rate.num;
                 for source_channel in 0..2 {
                     let mut rig = phase_rig(rate, source_frame, true, source_channel);
                     rig.track(0).items[0].start = rate.tick_of(record_frame);
@@ -1311,8 +1311,8 @@ fn unity_speed_fractional_source_and_record_phases_are_nearest_and_partition_inv
                 if residual != 0 {
                     point = point.clamp(source, source + 100.0 + residual as f64 * 48000.0 / TICKS_PER_SECOND as f64 - 48000.0 / TICKS_PER_SECOND as f64);
                 }
-                let limit = (37.6 + 100.0_f64).floor() as i64;
-                let expected = if n >= limit { 0.0 } else { signal(point.round() as i64, 0) };
+                let limit = (37.6 + 100.0_f64).round() as i64;
+                let expected = if n < 38 || n >= limit { 0.0 } else { signal(point.round() as i64, 0) };
                 for channel in &mixed {
                     assert!(close(channel[(n - 37) as usize], expected, 1e-5), "sample{n}:{} vs{expected},residual{residual}", channel[(n - 37) as usize]);
                 }
@@ -1331,5 +1331,24 @@ fn fractional_negative_source_tail_keeps_the_last_sample_point_before_source_out
     for channel in result {
         assert!(channel[..5].iter().all(|v| close(*v, 0.5, 1e-6)));
         assert!(channel[5..].iter().all(|v| *v == 0.0));
+    }
+}
+
+#[test]
+fn poema_measured_half_sample_edges_and_source_round_to_the_later_sample() {
+    let period = TICKS_PER_SECOND / SR;
+    for adjustment in [-1, 0, 1] {
+        let mut rig = phase_rig(FrameRate::FPS_29_97, 0, true, 0);
+        let clip = &mut rig.track(0).items[0];
+        clip.start = Tick(37 * period + period / 2 + adjustment);
+        clip.source_in = Tick(125 * period + adjustment);
+        clip.duration = Tick(4 * period);
+        let mix = rig.mix(36, 7);
+        let start = if adjustment < 0 { 37 } else { 38 };
+        for n in 36..43 {
+            // At output n the source clock is always n + 87.5 samples.
+            let expected = if (start..start + 4).contains(&n) { phase_tone(n + 88, 0) } else { 0.0 };
+            assert_eq!(mix[0][(n - 36) as usize], expected);
+        }
     }
 }
