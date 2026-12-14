@@ -40,9 +40,9 @@ fn encode(value: Value, depth: usize, budget: &mut usize) -> Result<Value> {
         scalar => scalar,
     })
 }
-pub(crate) fn read(s: &mut Session, _: &Value) -> Result<Value> {
+pub(crate) fn project_bytes(project: &filmcraft_project::Project) -> Result<Vec<u8>> {
     // Bound the only recursive project container before serde traverses it.
-    let mut stack = vec![(&s.project.root, 0usize)];
+    let mut stack = vec![(&project.root, 0usize)];
     let mut remaining = NODES;
     while let Some((bin, depth)) = stack.pop() {
         if depth > 64 || remaining == 0 {
@@ -59,7 +59,10 @@ pub(crate) fn read(s: &mut Session, _: &Value) -> Result<Value> {
             return Err(bad("agent.document", "native bin node limit"));
         }
     }
-    let bytes = bounded_json(&s.project)?;
+    bounded_json(project)
+}
+pub(crate) fn read(s: &mut Session, _: &Value) -> Result<Value> {
+    let bytes = project_bytes(&s.project)?;
     let project: Value = serde_json::from_slice(&bytes).map_err(|e| bad("agent.document", e.to_string()))?;
     let mut budget = NODES;
     let project = encode(project, 0, &mut budget)?;
@@ -80,6 +83,7 @@ pub(crate) fn read(s: &mut Session, _: &Value) -> Result<Value> {
     let sequence = s.state.active_sequence;
     let token = crate::agent_bridge::read_token(s, sequence)?;
     let mut reply = json!({"protocol":1,"encoding":"filmcraft-project-decimal-v1","token":token,"revision":s.revision.to_string(),"activeSequence":sequence.map(|s|s.0.to_string()),"project":project,"geometry":geometry});
+    reply["journalCursor"] = json!(s.command_journal.cursor().to_string());
     let mut unresolved = crate::poema_component_links::saved_position_conflicts(&s.project)?;
     for row in &mut unresolved {
         for key in ["sequence", "clip"] {
