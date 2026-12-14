@@ -32,6 +32,7 @@ struct Prepared {
     history_basis: Weak<SequenceHistory>,
     restore_version: Option<u64>,
     media: Option<Arc<crate::MediaPool>>,
+    human: Option<crate::poema_finish_records::HumanIntent>,
 }
 #[derive(Default)]
 pub(crate) struct PreviewState {
@@ -61,7 +62,7 @@ pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
 }
 pub(crate) fn preview_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.previewSequence")?;
-    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "label" | "operations" | "sequence"))) {
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "label" | "operations" | "sequence" | "humanGesture"))) {
         return Err(bad("agent.previewSequence", "need only active read ticket, explicit sequence, label and operations"));
     }
     let sequence =
@@ -73,6 +74,10 @@ pub(crate) fn preview_project(s: &mut Session, p: &Value) -> Result<Value> {
 }
 fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scope: bool) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.preview")?;
+    let human = p.get("humanGesture").map(crate::poema_finish_records::HumanIntent::checked).transpose()?;
+    if project_scope && human.is_some() {
+        return Err(bad("agent.previewProject", "Human finish capture requires one explicit sequence."));
+    }
     let project = s.project.clone();
     let revision = s.revision;
     let sequence = s.state.active_sequence;
@@ -109,6 +114,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
     store.pending.insert(
         id,
         Prepared {
+            human,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -183,6 +189,7 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
     store.pending.insert(
         id,
         Prepared {
+            human: None,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -233,6 +240,7 @@ pub(crate) fn preview_version_draft(s: &mut Session, p: &Value) -> Result<Value>
     store.pending.insert(
         id,
         Prepared {
+            human: None,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -308,6 +316,7 @@ pub(crate) fn preview_imported_version(s: &mut Session, p: &Value) -> Result<Val
     store.pending.insert(
         id,
         Prepared {
+            human: None,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -368,6 +377,7 @@ pub(crate) fn preview_imported_version_draft(s: &mut Session, p: &Value) -> Resu
     store.pending.insert(
         id,
         Prepared {
+            human: None,
             basis: Arc::downgrade(&s.project),
             revision: s.revision,
             sequence: s.state.active_sequence,
@@ -928,4 +938,14 @@ mod scoped_tests {
         assert_eq!(s.history.undo.len(), depth);
         assert!(events.try_recv().is_err());
     }
+}
+
+pub(crate) fn human_intent(s: &Session, p: &Value) -> Option<crate::poema_finish_records::HumanIntent> {
+    let prepared = s.agent_bridge.previews.pending.get(p["preview"].as_str()?)?;
+    if !current(prepared, s) {
+        return None;
+    }
+    let mut intent = prepared.human.clone()?;
+    intent.sequence = prepared.scope.or(prepared.sequence).map(|id| id.0);
+    Some(intent)
 }
