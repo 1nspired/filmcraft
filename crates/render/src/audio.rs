@@ -205,7 +205,9 @@ fn nearest_sample(time: Tick, sr: u32) -> i64 {
 }
 
 pub(crate) fn record_sample(item: &TrackItem, edge: Tick, sr: u32) -> i64 {
-    if item.identity.is_some() { nearest_sample(edge, sr) } else { edge.to_units_floor(i64::from(sr)) }
+    // At unity both sides of a butt cut must choose the same sample,
+    // even when only one clip carries Poema identity.
+    if item.identity.is_some() || item.speed.abs() == 1.0 { nearest_sample(edge, sr) } else { edge.to_units_floor(i64::from(sr)) }
 }
 
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
