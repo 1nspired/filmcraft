@@ -1387,44 +1387,24 @@ fn seam_matches(rate: FrameRate, edge: Tick, left_owned: bool, right_owned: bool
 }
 
 #[test]
-fn mixed_unity_seams() {
-    let mut failed = vec![];
-    let mut count = 0;
-    let mut check = |rate: FrameRate, frame, a, b| {
-        count += 1;
-        if !seam_matches(rate, rate.tick_of(frame), a, b) {
-            failed.push((rate, frame, a, b));
-        }
-    };
-    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
-        for frame in 1..=5 {
-            check(rate, frame, true, false);
-            check(rate, frame, false, true);
-        }
-    }
-    // Same-ownership controls on whole samples and fractional Poema seams.
-    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
-        check(rate, 5, false, false);
-    }
-    for frame in 1..=3 {
-        check(FrameRate::FPS_59_94, frame, true, true);
-    }
-    assert_eq!(count, 47);
-    assert!(failed.is_empty(), "{} of {count} seams failed: {failed:?}", failed.len());
-}
-
-#[test]
-fn unity_seams_round_exact_halves_later_and_preserve_speed_windows() {
+fn seams_round_exact_halves_later() {
     let edge = Tick(2001 * (TICKS_PER_SECOND / SR) / 2);
     for (a, b) in [(false, false), (true, false), (false, true)] {
         assert!(seam_matches(FrameRate::FPS_24, edge, a, b));
     }
-    let mut rig = Rig::new(&[dc]);
-    let item = &mut rig.track(0).items[0];
     for speed in [0.5, 1.00001, 2.0] {
-        item.speed = speed;
-        assert_eq!(crate::audio::record_sample(item, edge, SR as u32), 1000);
+        for reverse in [false, true] {
+            let mut rig = Rig::new(&[dc]);
+            let item = &mut rig.track(0).items[0];
+            item.start = edge;
+            item.speed = speed;
+            item.reverse = reverse;
+            let [left, _] = rig.mix(1000, 2);
+            assert_eq!(left[0], 0.0);
+            assert!(left[1] > 0.0);
+        }
     }
-    mark_poema_phase(item);
-    assert_eq!(crate::audio::record_sample(item, edge, SR as u32), 1001);
 }
+
+#[path = "mixer_tests/lane_d.rs"]
+mod lane_d;
