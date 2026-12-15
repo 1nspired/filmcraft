@@ -1,0 +1,52 @@
+warning: unused field `repository` in `workspace.package`
+  --> Cargo.toml:11:1
+   |
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.repository`
+warning: workspace (manifest) generated 1 warning
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+   Compiling filmcraft-render v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/render)
+    Finished `test` profile [optimized + debuginfo] target(s) in 4.21s
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/536787699171/scratchpad/rev/target-probe/debug/build/filmcraft-render/91b2eed72e3c882b/out/filmcraft_render-91b2eed72e3c882b)
+
+running 1 test
+test mixer_tests::zz_lane_d_varispeed_partition ... LANE-D PART speed=1.001 poema=false sizes=[1601] maxdiff=0.218775 (7168.8 LSB)
+LANE-D PART speed=1.001 poema=false sizes=[7, 19] maxdiff=0.269723 (8838.3 LSB)
+LANE-D PART speed=1.001 poema=false sizes=[512] maxdiff=0.191803 (6285.0 LSB)
+LANE-D PART speed=1.001 poema=false sizes=[1] maxdiff=0.269723 (8838.3 LSB)
+LANE-D CONT speed=1.001 poema=false gain=1.0001 maxResidualVsContinuousLinear=0.002744 (89.9 LSB)
+LANE-D PART speed=1.001 poema=true sizes=[1601] maxdiff=0.218775 (7168.8 LSB)
+LANE-D PART speed=1.001 poema=true sizes=[7, 19] maxdiff=0.269723 (8838.3 LSB)
+LANE-D PART speed=1.001 poema=true sizes=[512] maxdiff=0.191803 (6285.0 LSB)
+LANE-D PART speed=1.001 poema=true sizes=[1] maxdiff=0.269723 (8838.3 LSB)
+LANE-D CONT speed=1.001 poema=true gain=1.0001 maxResidualVsContinuousLinear=0.002744 (89.9 LSB)
+LANE-D PART speed=0.999 poema=false sizes=[1601] maxdiff=0.218775 (7168.8 LSB)
+LANE-D PART speed=0.999 poema=false sizes=[7, 19] maxdiff=0.269451 (8829.4 LSB)
+LANE-D PART speed=0.999 poema=false sizes=[512] maxdiff=0.191803 (6285.0 LSB)
+LANE-D PART speed=0.999 poema=false sizes=[1] maxdiff=0.269451 (8829.4 LSB)
+LANE-D CONT speed=0.999 poema=false gain=0.3936 maxResidualVsContinuousLinear=0.230061 (7538.6 LSB)
+LANE-D PART speed=0.999 poema=true sizes=[1601] maxdiff=0.218775 (7168.8 LSB)
+LANE-D PART speed=0.999 poema=true sizes=[7, 19] maxdiff=0.269451 (8829.4 LSB)
+LANE-D PART speed=0.999 poema=true sizes=[512] maxdiff=0.191803 (6285.0 LSB)
+LANE-D PART speed=0.999 poema=true sizes=[1] maxdiff=0.269451 (8829.4 LSB)
+LANE-D CONT speed=0.999 poema=true gain=0.3936 maxResidualVsContinuousLinear=0.230061 (7538.6 LSB)
+LANE-D PART speed=0.5 poema=false sizes=[1601] maxdiff=0.136224 (4463.8 LSB)
+LANE-D PART speed=0.5 poema=false sizes=[7, 19] maxdiff=0.136224 (4463.8 LSB)
+LANE-D PART speed=0.5 poema=false sizes=[512] maxdiff=0.000000 (0.0 LSB)
+LANE-D PART speed=0.5 poema=false sizes=[1] maxdiff=0.136224 (4463.8 LSB)
+LANE-D CONT speed=0.5 poema=false gain=0.3827 maxResidualVsContinuousLinear=0.230970 (7568.4 LSB)
+LANE-D PART speed=0.5 poema=true sizes=[1601] maxdiff=0.136224 (4463.8 LSB)
+LANE-D PART speed=0.5 poema=true sizes=[7, 19] maxdiff=0.136224 (4463.8 LSB)
+LANE-D PART speed=0.5 poema=true sizes=[512] maxdiff=0.000000 (0.0 LSB)
+LANE-D PART speed=0.5 poema=true sizes=[1] maxdiff=0.136224 (4463.8 LSB)
+LANE-D CONT speed=0.5 poema=true gain=0.3827 maxResidualVsContinuousLinear=0.230970 (7568.4 LSB)
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 299 filtered out; finished in 0.11s
+

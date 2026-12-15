@@ -1,0 +1,22 @@
+warning: unused field `repository` in `workspace.package`
+  --> Cargo.toml:11:1
+   |
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.repository`
+warning: workspace (manifest) generated 1 warning
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/536787699171/scratchpad/rev/target-probe/debug/build/filmcraft-render/91b2eed72e3c882b/out/filmcraft_render-91b2eed72e3c882b)
+
+running 3 tests
+test mixer_tests::mixed_unity_seams ... ok
+test mixer_tests::unity_seams_round_exact_halves_later_and_preserve_speed_windows ... ok
+test mixer_tests::zz_lane_d_speed_seams ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 296 filtered out; finished in 0.03s
+

@@ -1,0 +1,71 @@
+diff --git a/crates/render/src/mixer_tests.rs b/crates/render/src/mixer_tests.rs
+index d0415f79..ff9a9bdb 100644
+--- a/crates/render/src/mixer_tests.rs
++++ b/crates/render/src/mixer_tests.rs
+@@ -1352,3 +1352,66 @@ fn poema_measured_half_sample_edges_and_source_round_to_the_later_sample() {
+         }
+     }
+ }
++
++// LANE-D PROBE (scratch only, never committed): Poema crossfade edges under nearest record windows.
++#[test]
++fn zz_lane_d_poema_crossfade_edges() {
++    let mut report = String::new();
++    for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94, FrameRate::FPS_24, FrameRate::FPS_23_976] {
++        for poema in [false, true] {
++            for cut_frame in 40..46i64 {
++                for half in [2i64, 3] {
++                    let mut r = Rig::new(&[dc1, dc1]);
++                    let (a_src, b_src) = (r.track(0).items[0].item, r.track(1).items[0].item);
++                    let mut a = r.p.make_track_item(a_src, TrackKind::Audio, Tick::ZERO, TimeRange::new(rate.tick_of(100), rate.tick_of(cut_frame)), rate).unwrap();
++                    let mut b = r.p.make_track_item(b_src, TrackKind::Audio, rate.tick_of(cut_frame), TimeRange::new(rate.tick_of(300), rate.tick_of(60)), rate).unwrap();
++                    if poema { mark_poema_phase(&mut a); mark_poema_phase(&mut b); }
++                    r.p.sequence_mut(r.seq).unwrap().settings.frame_rate = rate;
++                    let effect = filmcraft_project::vtransition::find_transition("constant_gain", filmcraft_project::EffectKind::AudioTransition).unwrap().instance();
++                    let tr = Transition { id: TransitionId(1), effect, start: rate.tick_of(cut_frame - half), duration: rate.tick_of(2 * half), from: Some(a.id), to: Some(b.id), align: Default::default(), reverse: false };
++                    r.track(1).items.clear();
++                    let t0 = r.track(0);
++                    t0.items = vec![a, b];
++                    t0.transitions.push(tr);
++                    let s_lo = rate.tick_of(cut_frame - half).to_units_floor(SR) - 3;
++                    let s_hi = rate.tick_of(cut_frame + half).to_units_floor(SR) + 3;
++                    let steady = r.mix(s_lo - 200, 1)[0][0];
++                    let mix = r.mix(s_lo, (s_hi - s_lo) as usize);
++                    let bad: Vec<(i64, f32)> = (0..(s_hi - s_lo)).filter_map(|i| { let v = mix[0][i as usize]; (!close(v, steady, 1e-4)).then_some((s_lo + i, v)) }).collect();
++                    let start_t = rate.tick_of(cut_frame - half);
++                    let frac = (i128::from(start_t.0) * i128::from(SR)).rem_euclid(i128::from(TICKS_PER_SECOND)) as f64 / TICKS_PER_SECOND as f64;
++                    report += &format!("LANE-D XF rate={rate:?} poema={poema} cut={cut_frame} half={half} trStartFrac={frac:.3} steady={steady:.4} bad={}{}\n", bad.len(), if bad.is_empty() { String::new() } else { format!(" first={:?}", &bad[..bad.len().min(3)]) });
++                }
++            }
++        }
++    }
++    println!("{report}");
++}
++
++// LANE-D PROBE: butt seam between a Poema (identity) clip and an unmanaged clip.
++#[test]
++fn zz_lane_d_mixed_identity_butt_seam() {
++    let mut report = String::new();
++    for rate in [FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
++        for (a_poema, b_poema) in [(true, true), (false, false), (true, false), (false, true)] {
++            for cut_frame in 40..46i64 {
++                let mut r = Rig::new(&[dc1, dc1]);
++                let (a_src, b_src) = (r.track(0).items[0].item, r.track(1).items[0].item);
++                let mut a = r.p.make_track_item(a_src, TrackKind::Audio, Tick::ZERO, TimeRange::new(rate.tick_of(100), rate.tick_of(cut_frame)), rate).unwrap();
++                let mut b = r.p.make_track_item(b_src, TrackKind::Audio, rate.tick_of(cut_frame), TimeRange::new(rate.tick_of(300), rate.tick_of(60)), rate).unwrap();
++                if a_poema { mark_poema_phase(&mut a); }
++                if b_poema { mark_poema_phase(&mut b); }
++                r.p.sequence_mut(r.seq).unwrap().settings.frame_rate = rate;
++                r.track(1).items.clear();
++                r.track(0).items = vec![a, b];
++                let cut = rate.tick_of(cut_frame).to_units_floor(SR);
++                let steady = r.mix(cut - 200, 1)[0][0];
++                let mix = r.mix(cut - 3, 7);
++                let bad: Vec<(i64, f32)> = (0..7).filter_map(|i| { let v = mix[0][i]; (!close(v, steady, 1e-4)).then_some((cut - 3 + i as i64, v)) }).collect();
++                let frac = (i128::from(rate.tick_of(cut_frame).0) * i128::from(SR)).rem_euclid(i128::from(TICKS_PER_SECOND)) as f64 / TICKS_PER_SECOND as f64;
++                report += &format!("LANE-D SEAM rate={rate:?} aPoema={a_poema} bPoema={b_poema} cut={cut_frame} frac={frac:.3} steady={steady:.4} bad={:?}\n", bad);
++            }
++        }
++    }
++    println!("{report}");
++}

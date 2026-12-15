@@ -1,0 +1,364 @@
+warning: unused field `repository` in `workspace.package`
+  --> Cargo.toml:11:1
+   |
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.repository`
+warning: workspace (manifest) generated 1 warning
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+   Compiling filmcraft-color v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/color)
+   Compiling filmcraft-time v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/time)
+   Compiling filmcraft-text v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/text)
+   Compiling filmcraft-geom v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/geom)
+   Compiling filmcraft-dng v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/dng)
+   Compiling filmcraft-audio-dsp v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/audio-dsp)
+   Compiling filmcraft-frame v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/frame)
+   Compiling filmcraft-media v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/media)
+   Compiling filmcraft-project v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/project)
+   Compiling filmcraft-captions v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/captions)
+   Compiling filmcraft-render v0.20.1 (/private/tmp/claude-501/s/536787699171/scratchpad/rev/fcprobe99/crates/render)
+    Finished `test` profile [optimized + debuginfo] target(s) in 15.27s
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/536787699171/scratchpad/rev/target-probe/debug/build/filmcraft-render/91b2eed72e3c882b/out/filmcraft_render-91b2eed72e3c882b)
+
+running 4 tests
+test mixer_tests::zz_lane_d_mixed_identity_butt_seam ... LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=41 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=42 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=43 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=44 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=true cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=41 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=42 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=43 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=44 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=false cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=41 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=42 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=43 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=44 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=true bPoema=false cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=41 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=42 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=43 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=44 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 30000, den: 1001 } aPoema=false bPoema=true cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=41 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=42 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=43 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=44 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=true cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=41 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=42 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=43 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=44 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=false cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=41 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=42 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=43 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=44 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=true bPoema=false cut=45 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=40 frac=0.000 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=41 frac=0.800 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=42 frac=0.600 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=43 frac=0.400 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=44 frac=0.200 steady=0.1000 bad=[]
+LANE-D SEAM rate=FrameRate { num: 60000, den: 1001 } aPoema=false bPoema=true cut=45 frac=0.000 steady=0.1000 bad=[]
+
+ok
+test mixer_tests::zz_lane_d_poema_crossfade_edges ... LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=40 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=40 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=41 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=41 half=3 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=42 half=3 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=43 half=2 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=44 half=2 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=44 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=45 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=false cut=45 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=40 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=40 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=41 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=41 half=3 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=42 half=3 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=43 half=2 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=44 half=2 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=44 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=45 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 30000, den: 1001 } poema=true cut=45 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=40 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=40 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=41 half=2 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=41 half=3 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=42 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=43 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=44 half=2 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=44 half=3 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=45 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=false cut=45 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=40 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=40 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=41 half=2 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=41 half=3 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=42 half=3 trStartFrac=0.200 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=43 half=2 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=44 half=2 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=44 half=3 trStartFrac=0.800 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=45 half=2 trStartFrac=0.400 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 60000, den: 1001 } poema=true cut=45 half=3 trStartFrac=0.600 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=40 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=40 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=41 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=41 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=42 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=43 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=44 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=44 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=45 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=false cut=45 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=40 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=40 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=41 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=41 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=42 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=43 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=44 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=44 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=45 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24, den: 1 } poema=true cut=45 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=40 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=40 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=41 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=41 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=42 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=43 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=44 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=44 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=45 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=false cut=45 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=40 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=40 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=41 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=41 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=42 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=42 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=43 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=43 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=44 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=44 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=45 half=2 trStartFrac=0.000 steady=0.1000 bad=0
+LANE-D XF rate=FrameRate { num: 24000, den: 1001 } poema=true cut=45 half=3 trStartFrac=0.000 steady=0.1000 bad=0
+
+ok
+test mixer_tests::zz_lane_d_speed_seams ... LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=41 frac=0.600 bad=[(65665, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=43 frac=0.800 bad=[(68868, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=41 frac=0.600 bad=[(65665, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=43 frac=0.800 bad=[(68868, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=41 frac=0.600 bad=[(65665, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=43 frac=0.800 bad=[(68868, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=41 frac=0.600 bad=[(65665, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=43 frac=0.800 bad=[(68868, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=41 frac=0.600 bad=[(65665, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=43 frac=0.800 bad=[(68868, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=41 frac=0.600 bad=[(65665, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=43 frac=0.800 bad=[(68868, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=41 frac=0.600 bad=[(65665, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=43 frac=0.800 bad=[(68868, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=41 frac=0.600 bad=[(65665, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=43 frac=0.800 bad=[(68868, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=41 frac=0.600 bad=[(65665, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=43 frac=0.800 bad=[(68868, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=41 frac=0.600 bad=[(65665, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=43 frac=0.800 bad=[(68868, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=41 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=42 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=43 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 30000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=44 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=41 frac=0.800 bad=[(32832, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=42 frac=0.600 bad=[(33633, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=41 frac=0.800 bad=[(32832, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=42 frac=0.600 bad=[(33633, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=41 frac=0.800 bad=[(32832, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=42 frac=0.600 bad=[(33633, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(0.5,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=41 frac=0.800 bad=[(32832, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=42 frac=0.600 bad=[(33633, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(0.5,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,true) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=41 frac=0.800 bad=[(32832, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=42 frac=0.600 bad=[(33633, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=41 frac=0.800 bad=[(32832, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=42 frac=0.600 bad=[(33633, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(2,false,false) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=41 frac=0.800 bad=[(32832, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=42 frac=0.600 bad=[(33633, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(2,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=41 frac=0.800 bad=[(32832, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=42 frac=0.600 bad=[(33633, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(2,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,true) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,true,false) b=(1,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,true) b=(1,true,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(1,false,false) b=(1,true,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=41 frac=0.800 bad=[(32832, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=42 frac=0.600 bad=[(33633, 0.19999997)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,true) b=(0.5,false,false) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=41 frac=0.800 bad=[(32832, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=42 frac=0.600 bad=[(33633, 0.0)]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,true) cut=44 frac=0.200 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=41 frac=0.800 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=42 frac=0.600 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=43 frac=0.400 bad=[]
+LANE-D SPEEDSEAM rate=FrameRate { num: 60000, den: 1001 } a=(0.5,false,false) b=(0.5,false,false) cut=44 frac=0.200 bad=[]
+
+ok
+test mixer_tests::zz_lane_d_unmanaged_read_law ... LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=0.5 reverse=false step_min=0.4888 step_max=0.5007
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=0.75 reverse=false step_min=0.7391 step_max=0.7510
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=1.001 reverse=false step_min=0.9894 step_max=1.0133
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=0.999 reverse=false step_min=0.9894 step_max=1.0014
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=1 reverse=true step_min=-1.0014 step_max=-0.9775
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=0.5 reverse=true step_min=-0.5007 step_max=-0.4888
+LANE-D READLAW rate=FrameRate { num: 30000, den: 1001 } speed=1 reverse=false step_min=0.9894 step_max=1.0014
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=0.5 reverse=false step_min=0.4947 step_max=0.5007
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=0.75 reverse=false step_min=0.7451 step_max=0.7510
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=1.001 reverse=false step_min=0.9954 step_max=1.0073
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=0.999 reverse=false step_min=0.9894 step_max=1.0014
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=1 reverse=true step_min=-1.0014 step_max=-0.9894
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=0.5 reverse=true step_min=-0.5007 step_max=-0.4947
+LANE-D READLAW rate=FrameRate { num: 60000, den: 1001 } speed=1 reverse=false step_min=0.9954 step_max=1.0014
+
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 295 filtered out; finished in 0.06s
+
