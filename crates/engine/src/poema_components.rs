@@ -280,7 +280,7 @@ pub(crate) fn sync_offset(s: &mut Session, params: &Value) -> Result<Value> {
         save_links(p, sequence, &links)?;
         // Registering this pair must not incidentally rebuild a different
         // unresolved pair whose sound the new placement would overwrite.
-        crate::poema_component_links::guard_unresolved(p, &before_project, sequence, &std::collections::BTreeSet::from([resolved.clone()]))?;
+        crate::poema_component_links::guard_unresolved(p, &before_project, sequence, &std::collections::BTreeSet::from([resolved.clone()]), Default::default())?;
         let mut marks = filmcraft_project::link_timing_marks(p, sequence).map_err(EngineError::Other)?;
         marks.remove(&resolved);
         crate::poema_component_links::store_marks(p, sequence, &marks)?;

@@ -666,6 +666,7 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
+    link_timing_intent: Option<poema_component_links::TimingIntent>,
     /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
     /// Automatically refresh growing files, [`media_watch`]).
     pub media_stamps: std::collections::HashMap<String, media_watch::Stamp>,
@@ -768,6 +769,7 @@ impl Session {
             browser: Default::default(),
             exec_depth: 0,
             command_origin: None,
+            link_timing_intent: None,
             media_stamps: Default::default(),
             media_scan: None,
         }
@@ -978,6 +980,7 @@ impl Session {
         if outermost {
             self.command_origin = Some(id.to_string());
         }
+        let timing_outer = self.link_timing_intent.replace(poema_component_links::command_timing(id, &params, self.state.linked_selection));
         self.exec_depth += 1;
         // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
         // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
@@ -987,6 +990,7 @@ impl Session {
             None => (spec.run)(self, &params),
         }))
         .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
+        self.link_timing_intent = timing_outer;
         self.exec_depth -= 1;
         if outermost {
             self.command_origin = None;
@@ -1152,6 +1156,10 @@ impl Session {
         }
     }
 
+    fn timing_intent(&self) -> poema_component_links::TimingIntent {
+        self.link_timing_intent.unwrap_or(poema_component_links::TimingIntent { unlinked: !self.state.linked_selection, whole_delete: false })
+    }
+
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         self.edit_with_link_timing(label, true, f)
@@ -1169,7 +1177,7 @@ impl Session {
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         if reconcile_links {
-            crate::poema_component_links::reconcile_project(&mut p, &self.project)?;
+            crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
         }
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
@@ -1199,7 +1207,7 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
-        crate::poema_component_links::reconcile_project(&mut p, &self.project)?;
+        crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         self.project = Arc::new(p);
@@ -1323,6 +1331,8 @@ impl Session {
     ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
         let human = !self.agent_bridge.staging;
+        let mut timing = self.timing_intent();
+        timing.whole_delete |= deleting;
         let media = self.media.clone();
         let body = move |p: &mut Project, st: &mut EditorState| {
             let project_snapshot = std::sync::Arc::new(p.clone());
@@ -1339,7 +1349,7 @@ impl Session {
             };
             // Name an unresolved split before sequence validation or deletion
             // cleanup can report a secondary canonical/identity error.
-            crate::poema_component_links::guard_unresolved(p, &previous_project, seq_id, &Default::default())?;
+            crate::poema_component_links::guard_unresolved(p, &previous_project, seq_id, &Default::default(), timing)?;
             if deleting {
                 crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
                 crate::poema_captions::reconcile_deletion(p, &previous_project, seq_id)?;
@@ -1352,9 +1362,15 @@ impl Session {
             }
             Ok(r)
         };
-        match merge {
+        let outer = self.link_timing_intent.replace(timing);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match merge {
             Some(key) => self.edit_merged(label, key, body),
             None => self.edit(label, body),
+        }));
+        self.link_timing_intent = outer;
+        match result {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
         }
     }
 
