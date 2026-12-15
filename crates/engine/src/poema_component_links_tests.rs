@@ -1157,6 +1157,7 @@ fn ambiguous_saved_alignment_carries_record_edits_without_inventing_registration
     let before = s.project.clone();
     let links = ComponentLinks::read(&before, seq).unwrap();
     let depth = s.history.undo.len();
+    s.state.linked_selection = false; // Joe: a one-sided move is an explicit link-OFF choice.
     s.edit("Synthetic recorded move", |p, _| {
         p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.start -= rate.tick_of(1);
         Ok(())
@@ -1274,11 +1275,16 @@ fn ambiguous_pairs_translate_without_registration_and_keep_marks_through_undo_re
         assert_eq!(loaded.project, *after);
         assert_eq!(loaded.history, *s.sequence_history);
         assert!(!crate::poema_component_links::saved_position_conflicts(&loaded.project).unwrap().is_empty());
-        // This control is one-sided. Coupled slips are now explicitly allowed.
-        s.execute("sequence.linkedSelection", json!({"on":false})).unwrap();
+        // Link ON still refuses an edit that changes only one source relationship.
+        s.execute("sequence.linkedSelection", json!({"on":true})).unwrap();
         let frozen = s.project.clone();
         let depth = s.history.undo.len();
-        let err = s.execute("timeline.slip", json!({"clip":v.0,"deltaFrames":1})).unwrap_err();
+        let err = s
+            .edit("Synthetic one-sided source edit with link ON", |p, _| {
+                p.sequence_mut(seq).unwrap().find_item_mut(v).unwrap().1.source_in += rate.tick_of(1);
+                Ok(())
+            })
+            .unwrap_err();
         assert!(err.to_string().contains("Register this linked pair"));
         assert_eq!(s.project, frozen);
         assert_eq!(s.history.undo.len(), depth);
@@ -1388,5 +1394,112 @@ fn unlinking_one_sound_of_an_ambiguous_group_keeps_survivors_registered_and_flag
         assert_eq!(s.project, before);
         s.execute("edit.redo", json!({})).unwrap();
         assert_eq!(s.project, after);
+    }
+}
+
+#[test]
+fn ambiguous_link_off_whole_member_delete_is_not_a_guessed_registration() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for sound in [false, true] {
+            for door in ["edit.clear", "timeline.delete"] {
+                for explicit in [false, true] {
+                    let (mut s, seq, audio, _) = stale_saved_sync_fixture(rate, nominal);
+                    let prior = ComponentLinks::read(&s.project, seq).unwrap().unwrap();
+                    let group = prior.groups.iter().find(|g| g.members.contains(&audio.0.to_string())).unwrap();
+                    let picture = group.members.iter().map(|m| ClipId(m.parse().unwrap())).find(|id| *id != audio).unwrap();
+                    let selected = if sound { audio } else { picture };
+                    let kept = if sound { picture } else { audio };
+                    s.state.linked_selection = explicit;
+                    let before = s.project.clone();
+                    let depth = s.history.undo.len();
+                    let mut params = json!({"clip":selected.0});
+                    if explicit {
+                        params["linked"] = json!(false);
+                    }
+                    s.execute(door, params).unwrap();
+                    let after = s.project.clone();
+                    assert!(after.sequence(seq).unwrap().find_item(selected).is_none());
+                    let mut expected = before.sequence(seq).unwrap().find_item(kept).unwrap().1.clone();
+                    expected.link = None;
+                    assert_eq!(after.sequence(seq).unwrap().find_item(kept).unwrap().1, &expected);
+                    let mut expected_links = prior.clone();
+                    expected_links.groups.retain(|g| g.id != group.id);
+                    assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap(), expected_links);
+                    assert_eq!(s.history.undo.len(), depth + 1);
+                    s.undo().unwrap();
+                    assert_eq!(s.project, before);
+                    assert!(!crate::poema_component_links::saved_position_conflicts(&s.project).unwrap().is_empty());
+                    s.redo().unwrap();
+                    assert_eq!(s.project, after);
+                    let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+                    assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_explicit_link_off_clear_does_not_change_unmanaged_selection_behavior() {
+    let (mut s, _, _, _) = fixture();
+    let sequence = s.state.active_sequence.unwrap();
+    let q = s.project.sequence(sequence).unwrap();
+    let picture = q.video_tracks[0].items[0].id;
+    let audio = q.audio_tracks[0].items[0].id;
+    let mut p = (*s.project).clone();
+    for id in [picture, audio] {
+        p.sequence_mut(sequence).unwrap().find_item_mut(id).unwrap().1.link = Some(922);
+    }
+    s.project = Arc::new(p);
+    assert!(!s.project.item(sequence).unwrap().metadata.contains_key(COMPONENT_LINKS_KEY));
+    s.state.linked_selection = true;
+    s.execute("edit.clear", json!({"clip":picture.0,"linked":false})).unwrap();
+    assert!(s.project.sequence(sequence).unwrap().find_item(picture).is_none());
+    assert!(s.project.sequence(sequence).unwrap().find_item(audio).is_none());
+}
+
+#[test]
+fn deleting_one_ambiguous_sound_keeps_every_surviving_registration_and_flag() {
+    use filmcraft_time::FrameRate;
+    for (rate, nominal) in [(FrameRate::FPS_24, 24), (FrameRate::new(24000, 1001), 24), (FrameRate::new(30000, 1001), 30), (FrameRate::new(60000, 1001), 60)] {
+        for remove_extra in [false, true] {
+            let (mut s, seq, audio, _) = stale_saved_sync_fixture(rate, nominal);
+            let mut p = (*s.project).clone();
+            let mut links = ComponentLinks::read(&p, seq).unwrap().unwrap();
+            let group = links.groups.iter_mut().find(|g| g.members.contains(&audio.0.to_string())).unwrap();
+            let q = p.sequence(seq).unwrap();
+            let extra = q.audio_tracks[1].items[0].clone();
+            let picture = group.members.iter().map(|id| ClipId(id.parse().unwrap())).find(|id| *id != audio).unwrap();
+            let picture_start = q.find_item(picture).unwrap().1.start;
+            group.members.push(extra.id.0.to_string());
+            group.offsets.insert(extra.id.0.to_string(), (extra.start - picture_start).0.to_string());
+            group.sync_offsets.insert(extra.id.0.to_string(), "0".into());
+            let original = group.clone();
+            p.sequence_mut(seq).unwrap().find_item_mut(extra.id).unwrap().1.link = Some(group.native.parse().unwrap());
+            p.item_mut(seq).unwrap().metadata.insert(COMPONENT_LINKS_KEY.into(), serde_json::to_string(&links).unwrap());
+            crate::poema_component_links::store_marks(&mut p, seq, &std::collections::BTreeSet::from([original.native.clone()])).unwrap();
+            s.project = Arc::new(p);
+            let before = s.project.clone();
+            let selected = if remove_extra { extra.id } else { audio };
+            s.execute("edit.clear", json!({"clip":selected.0,"linked":false})).unwrap();
+            let after = s.project.clone();
+            let mut expected = original.clone();
+            expected.members.retain(|id| id != &selected.0.to_string());
+            expected.offsets.remove(&selected.0.to_string());
+            expected.sync_offsets.remove(&selected.0.to_string());
+            assert_eq!(ComponentLinks::read(&after, seq).unwrap().unwrap().groups.iter().find(|g| g.native == original.native), Some(&expected));
+            assert_eq!(
+                after.item(seq).unwrap().metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY),
+                before.item(seq).unwrap().metadata.get(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY)
+            );
+            assert!(!crate::poema_component_links::saved_position_conflicts(&after).unwrap().is_empty());
+            s.undo().unwrap();
+            assert_eq!(s.project, before);
+            s.redo().unwrap();
+            assert_eq!(s.project, after);
+            let bytes = filmcraft_format::try_encode_with_history(&after, None, Some(&s.sequence_history), false).unwrap();
+            assert_eq!(filmcraft_format::decode(&bytes).unwrap().project, *after);
+        }
     }
 }

@@ -2216,7 +2216,7 @@ fn build() -> Vec<CommandSpec> {
             "Clear",
             ["Edit"],
             Some("Backspace"),
-            r#"{"clips":[id]?,"clip":id?} (explicit clips work without a selection)"#,
+            r#"{"clips":[id]?,"clip":id?,"linked":false?} (linked:false selects exact Poema canonical components; other projects keep their selection law)"#,
             has_any_selection,
             |s, p| {
                 let target = target_clips_p(s, p, "edit.clear")?;
@@ -2236,7 +2236,13 @@ fn build() -> Vec<CommandSpec> {
                     return crate::captions::delete(s, &caps, false);
                 }
                 // An Alt selection is already exact; explicit targets keep the command's linked behavior.
+                let canonical = s
+                    .state
+                    .active_sequence
+                    .and_then(|id| s.project.item(id))
+                    .is_some_and(|item| item.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY));
                 let sel = match target {
+                    Some(clips) if canonical && bool_p(p, "linked") == Some(false) => clips,
                     Some(clips) => with_links(s, &clips),
                     None => s.state.selection.clone(),
                 };

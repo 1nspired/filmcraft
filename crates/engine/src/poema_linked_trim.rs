@@ -94,6 +94,7 @@ struct LinkedTrim<'a> {
     lengths: &'a BTreeMap<ItemId, Tick>,
     video_sources: &'a BTreeSet<ItemId>,
     anchors: &'a BTreeMap<ClipId, Tick>,
+    unresolved: &'a BTreeMap<ClipId, Tick>,
 }
 fn trim_linked_audio(q: &mut Sequence, links: &mut ComponentLinks, ctx: &LinkedTrim<'_>) -> Result<BTreeSet<ClipId>> {
     let r = ctx.request;
@@ -146,7 +147,7 @@ fn trim_linked_audio(q: &mut Sequence, links: &mut ComponentLinks, ctx: &LinkedT
                 let d = record(i128::from(b.0) - i128::from(a.0), unit)?;
                 set_span(q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1, a, b, d)?;
                 group.offsets.insert(member.clone(), tick(six(keep_start - window_start - i128::from(sync.0)))?.0.to_string());
-            } else if head.abs() > EPS {
+            } else if head.abs() > EPS && !ctx.unresolved.contains_key(&audio) {
                 let next_sync = tick(six(i128::from(sync.0) - head))?;
                 group.sync_offsets.insert(member.clone(), next_sync.0.to_string());
                 group.offsets.insert(
@@ -304,11 +305,13 @@ fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value>
         lengths: &lengths,
         video_sources: &video_sources,
         anchors: &s.agent_bridge.component_audio_anchors,
+        unresolved: &observed,
     };
     let removed = if is_spine { trim_linked_audio(&mut q, &mut links, &context)? } else { BTreeSet::new() };
     if !is_spine
         && r.audio_only
         && requested_start.is_some()
+        && !observed.contains_key(&target)
         && let Some(group) = links.groups.iter_mut().find(|g| g.members.contains(&target.0.to_string()))
     {
         let host = group_host(&q, &group.members)?;
@@ -347,8 +350,8 @@ fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value>
         let host_start = q.find_item(host).ok_or_else(|| bad(CMD, "linked picture missing"))?.1.start;
         for member in &group.members {
             let audio = id(member)?;
-            if audio == host {
-                continue;
+            if audio == host || r.unlinked && host == target && observed.contains_key(&audio) {
+                continue; // An explicit link-OFF choice parks this unresolved partner.
             }
             let track = q.find_item(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.0;
             if q.track(track).is_none_or(|t| t.locked) {
