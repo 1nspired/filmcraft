@@ -1352,3 +1352,59 @@ fn poema_measured_half_sample_edges_and_source_round_to_the_later_sample() {
         }
     }
 }
+
+// The two plateaux distinguish the intended side of every sample from both
+// overlap (0.75) and silence. Hard left bypasses the track's centre pan law.
+fn seam_matches(rate: FrameRate, edge: Tick, left_owned: bool, right_owned: bool) -> bool {
+    let mut rig = Rig::new(&[|_, _| 0.25, dc]);
+    let end = rate.tick_of(10);
+    let q = rig.p.sequence_mut(rig.seq).unwrap();
+    q.settings.frame_rate = rate;
+    let mut right = q.audio_tracks[1].items.pop().unwrap();
+    right.start = edge;
+    right.duration = end - edge;
+    let track = &mut q.audio_tracks[0];
+    track.pan = -100.0;
+    track.items[0].duration = edge;
+    track.items.push(right);
+    for (clip, owned) in track.items.iter_mut().zip([left_owned, right_owned]) {
+        clip.effect_mut("panner").unwrap().enabled = false;
+        if owned {
+            mark_poema_phase(clip);
+            clip.identity.as_mut().unwrap().id = format!("phase_{}", clip.id.0);
+        }
+    }
+    let unit = TICKS_PER_SECOND / SR;
+    let boundary = ((edge.0 + unit / 2) / unit) as usize;
+    let length = (end.0 / unit) as usize;
+    let [left, right] = rig.mix(0, length + 1);
+    assert_eq!(left.len(), length + 1);
+    assert!(right.iter().all(|&v| v == 0.0));
+    let mut expected = vec![0.25; boundary];
+    expected.resize(length, 0.5);
+    expected.push(0.0);
+    left == expected
+}
+
+#[test]
+fn seams_round_exact_halves_later() {
+    let edge = Tick(2001 * (TICKS_PER_SECOND / SR) / 2);
+    for (a, b) in [(false, false), (true, false), (false, true)] {
+        assert!(seam_matches(FrameRate::FPS_24, edge, a, b));
+    }
+    for speed in [0.5, 1.00001, 2.0] {
+        for reverse in [false, true] {
+            let mut rig = Rig::new(&[dc]);
+            let item = &mut rig.track(0).items[0];
+            item.start = edge;
+            item.speed = speed;
+            item.reverse = reverse;
+            let [left, _] = rig.mix(1000, 2);
+            assert_eq!(left[0], 0.0);
+            assert!(left[1] > 0.0);
+        }
+    }
+}
+
+#[path = "mixer_tests/lane_d.rs"]
+mod lane_d;
