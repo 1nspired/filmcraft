@@ -1314,21 +1314,21 @@ impl Session {
         merge: Option<&str>,
         f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
     ) -> Result<R> {
-        self.edit_sequence_checked(label, merge, false, f)
+        self.edit_sequence_checked(label, merge, false, |q, ctx, st| Ok((f(q, ctx, st)?, None)))
     }
 
     /// Clear/ripple-delete may remove canonical members. Reconcile that intent
     /// inside their existing clone-and-check transaction, never in a second edit.
     pub(crate) fn edit_sequence_deleting<R>(&mut self, label: &str, f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
-        self.edit_sequence_checked(label, None, true, f)
+        self.edit_sequence_checked(label, None, true, |q, ctx, st| Ok((f(q, ctx, st)?, None)))
     }
 
-    fn edit_sequence_checked<R>(
+    pub(crate) fn edit_sequence_checked<R>(
         &mut self,
         label: &str,
         merge: Option<&str>,
         deleting: bool,
-        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
+        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<(R, Option<filmcraft_project::ComponentLinks>)>,
     ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
         let human = !self.agent_bridge.staging;
@@ -1343,11 +1343,14 @@ impl Session {
             let starts = move |id: ItemId| media_start(&snap, id);
             let min = p.sequence(seq_id).map(|s| s.settings.frame_rate.frame_duration()).unwrap_or(Tick(1));
             let mut next = p.next_id;
-            let r = {
+            let (r, links) = {
                 let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
                 let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
                 f(seq, &mut ctx, st)?
             };
+            if let Some(links) = links {
+                poema_components::save_links(p, seq_id, &links)?;
+            }
             // Name an unresolved split before sequence validation or deletion
             // cleanup can report a secondary canonical/identity error.
             crate::poema_component_links::guard_unresolved(p, &previous_project, seq_id, &Default::default(), timing)?;

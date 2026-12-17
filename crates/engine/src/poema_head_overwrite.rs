@@ -18,28 +18,42 @@ impl Heads {
         let ambiguous = crate::poema_component_links::saved_sequence_conflicts(&s.project, seq)?;
         Ok(Some(Self { links, ambiguous, human: !s.agent_bridge.staging, follow }))
     }
-    pub(super) fn apply(&self, q: &mut Sequence, ctx: &mut edit::EditCtx<'_>, ranges: &[(TrackId, Tick, Tick)], moving: &[ClipId]) -> Result<()> {
+    pub(super) fn apply(
+        mut self,
+        q: &mut Sequence,
+        ctx: &mut edit::EditCtx<'_>,
+        ranges: &[(TrackId, Tick, Tick)],
+        moving: &[ClipId],
+    ) -> Result<Option<ComponentLinks>> {
         const CMD: &str = "timeline.move";
-        for g in &self.links.groups {
+        let mut changed = false;
+        for mut g in std::mem::take(&mut self.links.groups) {
             let ids = g.members.iter().map(|k| link_address(k).map(ClipId).map_err(EngineError::Other)).collect::<Result<Vec<_>>>()?;
-            let Some((track, v)) = ids.iter().filter_map(|id| q.find_item(*id)).find(|(t, _)| q.track(*t).is_some_and(|t| t.kind == TrackKind::Video)) else {
-                continue;
-            };
-            if moving.contains(&v.id) {
-                continue;
-            }
-            let Some(end) = ranges.iter().filter(|(t, a, b)| *t == track && *a <= v.start && *b > v.start).map(|(_, _, b)| *b).max() else { continue };
-            if end >= v.end() {
+            let (track, v) = ids
+                .iter()
+                .filter_map(|id| q.find_item(*id))
+                .find(|(t, _)| q.track(*t).is_some_and(|t| t.kind == TrackKind::Video))
+                .ok_or_else(|| bad(CMD, "Missing linked picture."))?;
+            let cover = ranges.iter().find(|(t, a, b)| *t == track && *a < v.end() && *b > v.start);
+            if moving.contains(&v.id) || cover.is_none() {
+                self.links.groups.push(g);
                 continue;
             }
             if self.ambiguous.iter().any(|c| c["group"] == g.id) {
                 return Err(crate::poema_component_links::unresolved_edit());
             }
-            let delta = end - v.start;
+            let (_, start, end) = *cover.unwrap();
+            let left = start.max(v.start) - v.start;
+            let right = end.min(v.end()) - v.start;
             let duration = v.duration;
             let picture = v.id;
             let targets: Vec<_> = ids.into_iter().filter(|id| *id == picture || self.follow).collect();
-            let protection = crate::poema_human_trim::capture(q, &targets, self.human);
+            let protection = crate::poema_human_trim::capture_gesture(q, &targets, self.human);
+            let mut split = std::collections::HashMap::new();
+            let mut tail = g.clone();
+            tail.members.clear();
+            tail.offsets.clear();
+            tail.sync_offsets.clear();
             for id in targets {
                 let (track, c) = q.find_item(id).ok_or(edit::EditError::NoItem(id))?;
                 if q.track(track).is_some_and(|t| t.locked) {
@@ -48,16 +62,62 @@ impl Heads {
                 if !self.human && c.identity.as_ref().is_some_and(|i| i.human_protected()) {
                     return Err(bad(CMD, "A clip in this overwrite is pinned by a person."));
                 }
-                let excess = c.duration - duration;
-                if excess > Tick::ZERO && edit::trim(q, id, Edge::Out, TrimMode::Regular, -excess, ctx)? != -excess {
-                    return Err(bad(CMD, "The linked sound cannot end at the picture cut."));
+                let key = id.0.to_string();
+                let len = c.duration;
+                let at = c.start;
+                if left == Tick::ZERO && (right >= duration || right >= len) {
+                    let t = q.track_mut(track).unwrap();
+                    t.items.retain(|c| c.id != id);
+                    edit::remove_orphan_transitions(t);
+                    g.members.retain(|m| *m != key);
+                    g.offsets.remove(&key);
+                    g.sync_offsets.remove(&key);
+                    changed = true;
+                    continue;
                 }
-                if edit::trim(q, id, Edge::In, TrimMode::Regular, delta, ctx)? != delta {
+                if len <= left {
+                    continue;
+                }
+                // Sound follows the surviving picture span measured from its
+                // own head, preserving separate-recorder timing.
+                if len > duration && edit::trim(q, id, Edge::Out, TrimMode::Regular, duration - len, ctx)? != duration - len {
+                    return Err(bad(CMD, "The sound cannot end at the picture cut."));
+                }
+                if left == Tick::ZERO {
+                    if edit::trim(q, id, Edge::In, TrimMode::Regular, right, ctx)? != right {
+                        return Err(bad(CMD, "The overwrite would leave no playable linked fragment."));
+                    }
+                    continue;
+                }
+                if right < len.min(duration) {
+                    let child = edit::split_track_at(q.track_mut(track).unwrap(), at + right, ctx, &mut split)
+                        .ok_or_else(|| bad(CMD, "Cannot split this linked clip."))?;
+                    let new = child.0.to_string();
+                    tail.members.push(new.clone());
+                    tail.offsets.insert(new.clone(), g.offsets[&key].clone());
+                    tail.sync_offsets.insert(new, g.sync_offsets[&key].clone());
+                }
+                let delta = left - q.find_item(id).unwrap().1.duration;
+                if edit::trim(q, id, Edge::Out, TrimMode::Regular, delta, ctx)? != delta {
                     return Err(bad(CMD, "The overwrite would leave no playable linked fragment."));
                 }
             }
-            crate::poema_human_trim::protect(q, protection);
+            crate::poema_human_trim::protect_gesture(q, protection);
+            if !tail.members.is_empty() {
+                changed = true;
+                tail.native = split[&link_address(&g.native).map_err(EngineError::Other)?].to_string();
+                tail.id = format!("link_{}", tail.native);
+            }
+            for part in [g, tail] {
+                if part.members.len() > 1 && part.members.iter().any(|k| q.find_item(ClipId(k.parse().unwrap())).is_some_and(|(t, _)| t == track)) {
+                    self.links.groups.push(part);
+                } else {
+                    for key in part.members {
+                        q.find_item_mut(ClipId(link_address(&key).map_err(EngineError::Other)?)).unwrap().1.link = None;
+                    }
+                }
+            }
         }
-        Ok(())
+        Ok(changed.then_some(self.links))
     }
 }
