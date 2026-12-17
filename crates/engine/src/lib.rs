@@ -87,6 +87,7 @@ mod poema_interchange;
 mod poema_linked_trim;
 mod poema_metadata;
 mod poema_monitor;
+mod poema_picture_markers;
 mod poema_program_transitions;
 #[cfg(test)]
 mod poema_program_transitions_tests;
@@ -666,6 +667,7 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
+    marker_lift: bool,
     link_timing_intent: Option<poema_component_links::TimingIntent>,
     /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
     /// Automatically refresh growing files, [`media_watch`]).
@@ -769,6 +771,7 @@ impl Session {
             browser: Default::default(),
             exec_depth: 0,
             command_origin: None,
+            marker_lift: false,
             link_timing_intent: None,
             media_stamps: Default::default(),
             media_scan: None,
@@ -980,6 +983,8 @@ impl Session {
         if outermost {
             self.command_origin = Some(id.to_string());
         }
+        let lift = matches!(id, "edit.clear" | "sequence.lift") || (id == "poema.exciseRange" && params["ripple"] == false);
+        let outer_lift = std::mem::replace(&mut self.marker_lift, lift);
         let timing_outer = self.link_timing_intent.replace(poema_component_links::command_timing(id, &params, self.state.linked_selection));
         self.exec_depth += 1;
         // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
@@ -990,6 +995,7 @@ impl Session {
             None => (spec.run)(self, &params),
         }))
         .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
+        self.marker_lift = outer_lift;
         self.link_timing_intent = timing_outer;
         self.exec_depth -= 1;
         if outermost {
@@ -1178,6 +1184,7 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         if reconcile_links {
             crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
+            crate::poema_picture_markers::reconcile(&mut p, &self.project, self.marker_lift);
         }
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
@@ -1208,6 +1215,7 @@ impl Session {
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
+        crate::poema_picture_markers::reconcile(&mut p, &self.project, self.marker_lift);
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         self.project = Arc::new(p);

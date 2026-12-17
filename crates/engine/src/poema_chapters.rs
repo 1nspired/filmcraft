@@ -263,10 +263,10 @@ pub(crate) fn publish(s: &mut Session, params: &Value) -> Result<Value> {
         let old = read(p, seq)?;
         let q = p.sequence(seq).ok_or(EngineError::NoSequence)?;
         let mut retained = BTreeMap::new();
-        if old.as_ref().map_or(0, |v| v.markers.len()) != q.markers.len() {
+        if old.as_ref().map_or(0, |v| v.markers.len()) != q.markers.iter().filter(|m| m.kind != MarkerKind::Comment).count() {
             return Err(bad(PUBLISH, "foreign or missing chapter evidence needs its own proof"));
         }
-        for marker in &q.markers {
+        for marker in q.markers.iter().filter(|m| m.kind != MarkerKind::Comment) {
             let a = old.as_ref().and_then(|v| v.markers.get(&marker.id.0.to_string())).ok_or_else(|| bad(PUBLISH, "missing chapter evidence"))?;
             if a.basis != marker.start.0.to_string()
                 || marker.kind != MarkerKind::Chapter
@@ -279,7 +279,7 @@ pub(crate) fn publish(s: &mut Session, params: &Value) -> Result<Value> {
             retained.insert(a.id.clone(), marker.id);
         }
         let mut state = State { schema: 1, markers: BTreeMap::new() };
-        let mut markers = Vec::with_capacity(r.markers.len());
+        let mut markers: Vec<_> = q.markers.iter().filter(|m| m.kind == MarkerKind::Comment).cloned().collect();
         let mut identities = BTreeSet::new();
         let mut previous = None;
         for row in r.markers {
@@ -317,6 +317,7 @@ pub(crate) fn publish(s: &mut Session, params: &Value) -> Result<Value> {
             });
             state.markers.insert(id.0.to_string(), a);
         }
+        markers.sort_by_key(|m| m.start);
         p.sequence_mut(seq).ok_or(EngineError::NoSequence)?.markers = markers;
         write(p, seq, &state)?;
         Ok(json!({"markers":state.markers}))
