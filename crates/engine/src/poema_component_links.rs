@@ -11,6 +11,7 @@ const CMD: &str = "poema.linkComponents";
 pub(crate) struct TimingIntent {
     pub unlinked: bool,
     pub whole_delete: bool,
+    pub overwrite: bool,
 }
 pub(crate) fn command_timing(id: &str, p: &Value, linked: bool) -> TimingIntent {
     let unlinked = match id {
@@ -20,7 +21,11 @@ pub(crate) fn command_timing(id: &str, p: &Value, linked: bool) -> TimingIntent 
         _ if id.starts_with("poema.") || id.starts_with("agent.") => false,
         _ => !linked,
     };
-    TimingIntent { unlinked, whole_delete: matches!(id, "edit.clear" | "edit.rippleDelete" | "timeline.delete" | "poema.exciseRange") }
+    TimingIntent {
+        unlinked,
+        overwrite: id == "timeline.move" && p["insert"] != true,
+        whole_delete: matches!(id, "edit.clear" | "edit.rippleDelete" | "timeline.delete" | "poema.exciseRange"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -329,7 +334,7 @@ pub(crate) fn reconcile_positions(p: &mut filmcraft_project::Project, before: &f
                 continue;
             }
             let sync = link_tick(&prior.sync_offsets[member]).map_err(crate::EngineError::Other)?;
-            let next = if picture_head && !coupled_head {
+            let next = if picture_head && !coupled_head && !intent.overwrite {
                 let source_delta = i128::from(new_source.0) - i128::from(old_source.0);
                 let programme_delta = source_delta as f64 / old_speed;
                 if !programme_delta.is_finite() || programme_delta.abs() > Tick::MAX.0 as f64 {
