@@ -78,6 +78,7 @@ mod poema_finish_records;
 mod poema_framing;
 #[cfg(test)]
 mod poema_framing_tests;
+mod poema_head_overwrite;
 #[cfg(test)]
 mod poema_hold_current_tests;
 #[cfg(test)]
@@ -1157,7 +1158,7 @@ impl Session {
     }
 
     fn timing_intent(&self) -> poema_component_links::TimingIntent {
-        self.link_timing_intent.unwrap_or(poema_component_links::TimingIntent { unlinked: !self.state.linked_selection, whole_delete: false })
+        self.link_timing_intent.unwrap_or(poema_component_links::TimingIntent { unlinked: !self.state.linked_selection, whole_delete: false, overwrite: false })
     }
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.

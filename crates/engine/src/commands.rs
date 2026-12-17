@@ -666,10 +666,16 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
             .collect())
     };
     let human = !s.agent_bridge.staging;
+    let heads = if ins { None } else { crate::poema_head_overwrite::Heads::plan(s, follow)? };
     let copied = if copy {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
+            if let Some(heads) = &heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?;
+            }
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
             st.selection = ids.clone();
             st.transition_selection.clear();
@@ -690,6 +696,11 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
                 .filter(|t| derived.contains(&t.id) || !caption_ids.is_empty())
                 .map(|t| (t.id, std::mem::take(&mut t.captions)))
                 .collect();
+            if let Some(heads) = &heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?;
+            }
             edit::move_items(q, &destinations, ins, ctx)?;
             for (id, cues) in deferred {
                 q.caption_track_mut(id).ok_or(edit::EditError::NoTrack(id))?.captions = cues;
@@ -1513,6 +1524,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
     let media = s.media.clone();
     let scaling = s.prefs.media.default_media_scaling.clone();
     let is_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. });
+    let heads = if insert { None } else { crate::poema_head_overwrite::Heads::plan(s, s.state.linked_selection)? };
     s.edit(label, |p, st| {
         let seq = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
         let rate = seq.settings.frame_rate;
@@ -1576,6 +1588,9 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        if let Some(heads) = heads {
+            heads.apply(seq, &mut ctx, &placements.iter().map(|(t, c)| (*t, c.start, c.end())).collect::<Vec<_>>(), &[])?;
+        }
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         if insert
             && st.ripple_sequence_markers
