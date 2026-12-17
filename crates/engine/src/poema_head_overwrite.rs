@@ -35,14 +35,14 @@ impl Heads {
                 .find(|(t, _)| q.track(*t).is_some_and(|t| t.kind == TrackKind::Video))
                 .ok_or_else(|| bad(CMD, "Missing linked picture."))?;
             let cover = ranges.iter().find(|(t, a, b)| *t == track && *a < v.end() && *b > v.start);
-            if moving.contains(&v.id) || cover.is_none() {
+            let Some(&(_, start, end)) = cover.filter(|_| !moving.contains(&v.id)) else {
                 self.links.groups.push(g);
                 continue;
-            }
+            };
             if self.ambiguous.iter().any(|c| c["group"] == g.id) {
                 return Err(crate::poema_component_links::unresolved_edit());
             }
-            let (_, start, end) = *cover.unwrap();
+
             let left = start.max(v.start) - v.start;
             let right = end.min(v.end()) - v.start;
             let duration = v.duration;
@@ -66,7 +66,7 @@ impl Heads {
                 let len = c.duration;
                 let at = c.start;
                 if left == Tick::ZERO && (right >= duration || right >= len) {
-                    let t = q.track_mut(track).unwrap();
+                    let t = q.track_mut(track).ok_or(edit::EditError::NoTrack(track))?;
                     t.items.retain(|c| c.id != id);
                     edit::remove_orphan_transitions(t);
                     g.members.retain(|m| *m != key);
@@ -90,14 +90,14 @@ impl Heads {
                     continue;
                 }
                 if right < len.min(duration) {
-                    let child = edit::split_track_at(q.track_mut(track).unwrap(), at + right, ctx, &mut split)
+                    let child = edit::split_track_at(q.track_mut(track).ok_or(edit::EditError::NoTrack(track))?, at + right, ctx, &mut split)
                         .ok_or_else(|| bad(CMD, "Cannot split this linked clip."))?;
                     let new = child.0.to_string();
                     tail.members.push(new.clone());
                     tail.offsets.insert(new.clone(), g.offsets[&key].clone());
                     tail.sync_offsets.insert(new, g.sync_offsets[&key].clone());
                 }
-                let delta = left - q.find_item(id).unwrap().1.duration;
+                let delta = left - q.find_item(id).ok_or(edit::EditError::NoItem(id))?.1.duration;
                 if edit::trim(q, id, Edge::Out, TrimMode::Regular, delta, ctx)? != delta {
                     return Err(bad(CMD, "The overwrite would leave no playable linked fragment."));
                 }
@@ -105,15 +105,20 @@ impl Heads {
             crate::poema_human_trim::protect_gesture(q, protection);
             if !tail.members.is_empty() {
                 changed = true;
-                tail.native = split[&link_address(&g.native).map_err(EngineError::Other)?].to_string();
+                tail.native = split.get(&link_address(&g.native).map_err(EngineError::Other)?).ok_or_else(|| bad(CMD, "Missing split link."))?.to_string();
                 tail.id = format!("link_{}", tail.native);
             }
             for part in [g, tail] {
-                if part.members.len() > 1 && part.members.iter().any(|k| q.find_item(ClipId(k.parse().unwrap())).is_some_and(|(t, _)| t == track)) {
+                if part.members.len() > 1
+                    && part.members.iter().any(|k| link_address(k).ok().and_then(|id| q.find_item(ClipId(id))).is_some_and(|(t, _)| t == track))
+                {
                     self.links.groups.push(part);
                 } else {
                     for key in part.members {
-                        q.find_item_mut(ClipId(link_address(&key).map_err(EngineError::Other)?)).unwrap().1.link = None;
+                        q.find_item_mut(ClipId(link_address(&key).map_err(EngineError::Other)?))
+                            .ok_or_else(|| bad(CMD, "Missing surviving component."))?
+                            .1
+                            .link = None;
                     }
                 }
             }
