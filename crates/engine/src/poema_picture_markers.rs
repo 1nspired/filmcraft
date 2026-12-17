@@ -64,6 +64,8 @@ pub(super) fn reconcile(project: &mut Project, before: &Project, lift: bool) {
             markers.push(copy);
         }
         markers.sort_by_key(|m| m.start);
-        project.sequence_mut(item.id).unwrap().markers = markers;
+        if let Some(sequence) = project.sequence_mut(item.id) {
+            sequence.markers = markers;
+        }
     }
 }
