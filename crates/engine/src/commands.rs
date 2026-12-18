@@ -666,17 +666,25 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
             .collect())
     };
     let human = !s.agent_bridge.staging;
+    let heads = if ins { None } else { crate::poema_head_overwrite::Heads::plan(s, follow)? };
     let copied = if copy {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
-        s.edit_sequence(label, |q, ctx, st| {
+        s.edit_sequence_checked(label, None, false, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
+            let links = if let Some(heads) = heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?
+            } else {
+                None
+            };
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
             st.selection = ids.clone();
             st.transition_selection.clear();
-            Ok(ids)
+            Ok((ids, links))
         })?
     } else {
-        s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
+        s.edit_sequence_checked(if ins { "Move (Insert)" } else { "Move" }, None, false, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
             let protection = crate::poema_human_trim::capture_gesture(q, &destinations.iter().map(|m| m.0).collect::<Vec<_>>(), human);
             // Explicit caption selection is authoritative: unselected cues stay
@@ -690,6 +698,13 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
                 .filter(|t| derived.contains(&t.id) || !caption_ids.is_empty())
                 .map(|t| (t.id, std::mem::take(&mut t.captions)))
                 .collect();
+            let links = if let Some(heads) = heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?
+            } else {
+                None
+            };
             edit::move_items(q, &destinations, ins, ctx)?;
             for (id, cues) in deferred {
                 q.caption_track_mut(id).ok_or(edit::EditError::NoTrack(id))?.captions = cues;
@@ -705,7 +720,7 @@ fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Va
                 }
             }
             crate::poema_human_trim::protect_gesture(q, protection);
-            Ok(())
+            Ok(((), links))
         })?;
         Vec::new()
     };
@@ -1513,6 +1528,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
     let media = s.media.clone();
     let scaling = s.prefs.media.default_media_scaling.clone();
     let is_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. });
+    let heads = if insert { None } else { crate::poema_head_overwrite::Heads::plan(s, s.state.linked_selection)? };
     s.edit(label, |p, st| {
         let seq = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
         let rate = seq.settings.frame_rate;
@@ -1576,12 +1592,20 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        let links = if let Some(heads) = heads {
+            heads.apply(seq, &mut ctx, &placements.iter().map(|(t, c)| (*t, c.start, c.end())).collect::<Vec<_>>(), &[])?
+        } else {
+            None
+        };
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         if insert
             && st.ripple_sequence_markers
             && let Some((a, b)) = span
         {
             crate::sequence_tools::ripple_markers(&mut seq.markers, a, b - a);
+        }
+        if let Some(links) = links {
+            crate::poema_components::save_links(p, seq_id, &links)?;
         }
         p.next_id = next;
         st.selection = ids.clone();
