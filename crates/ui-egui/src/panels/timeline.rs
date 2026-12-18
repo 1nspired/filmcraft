@@ -36,6 +36,7 @@ mod menus;
 mod ruler;
 mod scrollbars;
 mod snap;
+mod sync_badges;
 mod waveforms;
 
 #[cfg(test)]
@@ -112,6 +113,8 @@ pub struct TlState {
     zoom_anchor: Option<(f64, f32)>,
     /// The zoom (points a second) the video thumbnails are laid out at while the view is zooming (#1094).
     thumb_pps: Option<f64>,
+    /// Canonical sync counts for this project, sequence and revision.
+    sync_labels: Option<(DuplicatesKey, HashMap<ClipId, String>)>,
     /// Show Duplicate Frame Markers: the markers of a sequence, with the session revision, the
     /// sequence and the project they were worked out for.
     duplicates: Option<(DuplicatesKey, DuplicateMarkers)>,
@@ -617,6 +620,10 @@ fn draw_clips(
     let copies: Vec<(ClipId, (Tick, Tick, Option<TrackId>))> = if copying { previews.drain().collect() } else { Vec::new() };
     if copying {
         ctx.set_cursor_icon(CursorIcon::Copy);
+    }
+    let key = (app.session.revision, seq_id, Arc::as_ptr(&app.session.project) as usize);
+    if app.tl.sync_labels.as_ref().is_none_or(|(k, _)| *k != key) {
+        app.tl.sync_labels = Some((key, sync_badges::read(&app.session.project, seq_id)));
     }
     let duplicates = if app.session.state.show_duplicate_frame_markers { duplicate_markers(app, ctx, seq_id, seq) } else { Arc::default() };
     for r in rows {
