@@ -47,7 +47,18 @@ impl Heads {
             let right = end.min(v.end()) - v.start;
             let duration = v.duration;
             let picture = v.id;
-            let targets: Vec<_> = ids.into_iter().filter(|id| *id == picture || self.follow).collect();
+            // Linked selection expands the incoming drag before planning. It
+            // still observes partner locks, but cannot add destination tracks.
+            let mut targets = Vec::new();
+            for id in ids {
+                let (lane, _) = q.find_item(id).ok_or(edit::EditError::NoItem(id))?;
+                if (id == picture || self.follow) && q.track(lane).is_some_and(|t| t.locked) {
+                    return Err(edit::EditError::Locked.into());
+                }
+                if ranges.iter().any(|(dst, _, _)| *dst == lane) {
+                    targets.push(id);
+                }
+            }
             let protection = crate::poema_human_trim::capture_gesture(q, &targets, self.human);
             let mut split = std::collections::HashMap::new();
             let mut tail = g.clone();

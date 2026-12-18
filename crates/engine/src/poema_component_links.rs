@@ -23,7 +23,7 @@ pub(crate) fn command_timing(id: &str, p: &Value, linked: bool) -> TimingIntent 
     };
     TimingIntent {
         unlinked,
-        overwrite: id == "timeline.move" && p["insert"] != true,
+        overwrite: matches!(id, "timeline.move" | "timeline.place" | "source.overwrite") && p["insert"] != true,
         whole_delete: matches!(id, "edit.clear" | "edit.rippleDelete" | "timeline.delete" | "poema.exciseRange"),
     }
 }
