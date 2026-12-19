@@ -265,6 +265,10 @@ pub struct ExportSettings {
     pub path: String,
     /// Timeline range (default: In/Out if set, else the whole sequence).
     pub range: Option<TimeRange>,
+    /// Internal Poema H264 delivery: exact movie clock and AAC presentation end.
+    /// Explicit opt-in; existing previews and ordinary exports keep their clocks.
+    #[serde(skip_serializing_if = "poema_presentation_off")]
+    pub poema_exact_presentation: bool,
     /// Output scale (1.0 = sequence frame size).
     pub scale: f32,
     pub include_audio: bool,
@@ -435,6 +439,7 @@ impl Default for ExportSettings {
             format: Format::H264,
             path: String::new(),
             range: None,
+            poema_exact_presentation: false,
             scale: 1.0,
             include_audio: true,
             quality: 90,
@@ -486,6 +491,10 @@ fn default_crf() -> f32 {
     DEFAULT_CRF
 }
 
+fn poema_presentation_off(value: &bool) -> bool {
+    !*value
+}
+
 impl ExportSettings {
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
@@ -528,6 +537,9 @@ impl ExportSettings {
 
     /// Reject settings the encoders cannot honour.
     pub fn validate(&self) -> Result<()> {
+        if self.poema_exact_presentation && self.format != Format::H264 {
+            return Err(ExportError::Unsupported("Poema exact presentation is proved for H264 delivery only".into()));
+        }
         if let Some(range) = self.range {
             validate_range(range)?;
         }

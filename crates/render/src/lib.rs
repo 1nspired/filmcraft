@@ -52,6 +52,22 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+
+    /// Stateful audio processing owned by this logical consumer, including
+    /// nested sequences and parallel track inputs. Ordinary playback providers
+    /// retain their existing cache when no context is supplied.
+    fn audio_cache(&self) -> Option<&AudioRenderCache> {
+        None
+    }
+}
+
+/// An export's stateful audio chains. Sharing a project or a clip id does not
+/// share its processing history with another export or a playback consumer.
+/// This is runtime state only; it is never serialized into a project.
+#[derive(Default)]
+pub struct AudioRenderCache {
+    pub(crate) clips: audio_fx::ChainCache,
+    pub(crate) mixer: mixer::StateCache,
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {

@@ -30,7 +30,9 @@ struct Prepared {
     changed: bool,
     history: Option<Arc<SequenceHistory>>,
     history_basis: Weak<SequenceHistory>,
+    restore_version: Option<u64>,
     media: Option<Arc<crate::MediaPool>>,
+    human: Option<crate::poema_finish_records::HumanIntent>,
 }
 #[derive(Default)]
 pub(crate) struct PreviewState {
@@ -52,7 +54,7 @@ fn current(p: &Prepared, s: &Session) -> bool {
     p.created.elapsed() < p.lifetime
         && p.revision == s.revision
         && p.sequence == s.state.active_sequence
-        && (p.history.is_none() || p.history_basis.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &s.sequence_history)))
+        && ((p.history.is_none() && p.restore_version.is_none()) || p.history_basis.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &s.sequence_history)))
         && p.basis.upgrade().is_some_and(|project| Arc::ptr_eq(&project, &s.project))
 }
 pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -60,7 +62,7 @@ pub(crate) fn preview(s: &mut Session, p: &Value) -> Result<Value> {
 }
 pub(crate) fn preview_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.previewSequence")?;
-    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "label" | "operations" | "sequence"))) {
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "label" | "operations" | "sequence" | "humanGesture"))) {
         return Err(bad("agent.previewSequence", "need only active read ticket, explicit sequence, label and operations"));
     }
     let sequence =
@@ -95,6 +97,10 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
     } else {
         Vec::new()
     };
+    let human = p.get("humanGesture").map(crate::poema_finish_records::HumanIntent::checked).transpose()?;
+    if project_scope && human.is_some() {
+        return Err(bad("agent.previewProject", "Human finish capture requires one explicit sequence."));
+    }
     let project = s.project.clone();
     let revision = s.revision;
     let sequence = s.state.active_sequence;
@@ -143,6 +149,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
     store.pending.insert(
         id,
         Prepared {
+            human,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -158,6 +165,7 @@ fn preview_inner(s: &mut Session, p: &Value, scope: Option<ItemId>, project_scop
             changed,
             history,
             history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version: None,
             media: project_scope.then(|| staged.media.clone()),
         },
     );
@@ -185,17 +193,21 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "eight previews pending; discard an unused preview"));
     }
     let editor = editor_basis(s)?;
+    let mut restore_version = None;
+    let mut private_history = None;
     let (mut staged, results, label) = if let Some(parent) = p.get("basePreview") {
         let id = parent.as_str().ok_or_else(|| bad(CMD, "draft preview id must be a string"))?;
         let parent = s.agent_bridge.previews.pending.get(id).ok_or_else(|| bad(CMD, "draft preview expired, discarded or unknown"))?;
         if !parent.draft || parent.scope != Some(scope) || !current(parent, s) || parent.editor != editor {
             return Err(bad(CMD, "draft scope, original project or editor state changed"));
         }
+        restore_version = parent.restore_version;
+        private_history = parent.history.clone();
         let mut source = Session::new(s.services.clone());
         source.agent_bridge.staging = true;
         source.project = parent.project.clone();
         source.state = parent.state.clone();
-        source.sequence_history = s.sequence_history.clone();
+        source.sequence_history = private_history.clone().unwrap_or_else(|| s.sequence_history.clone());
         source.media = s.media.clone();
         source.prefs = s.prefs.clone();
         agent_bridge::stage_sequence(&source, p, scope)?
@@ -212,6 +224,7 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
     store.pending.insert(
         id,
         Prepared {
+            human: None,
             basis: Arc::downgrade(&project),
             revision,
             sequence,
@@ -225,12 +238,233 @@ pub(crate) fn preview_draft(s: &mut Session, p: &Value) -> Result<Value> {
             results,
             label,
             changed,
-            history: None,
+            history: private_history,
             history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version,
             media: None,
         },
     );
     Ok(reply)
+}
+/// Begin a private restore from the Session's immutable version archive. Its
+/// id is not a cut writer: commit requires the final append-only agent stamp.
+pub(crate) fn preview_version_draft(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "agent.previewVersionDraft";
+    agent_bridge::guard(s, p, CMD)?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "sequence" | "version"))) {
+        return Err(bad(CMD, "only original ticket, sequence and archived version are accepted"));
+    }
+    let scope = p["sequence"].as_u64().map(ItemId).ok_or_else(|| bad(CMD, "need exact sequence address"))?;
+    let version = p["version"].as_u64().ok_or_else(|| bad(CMD, "need exact archived version"))?;
+    let project = s.project.clone();
+    let revision = s.revision;
+    let sequence = s.state.active_sequence;
+    s.agent_bridge.previews.pending.retain(|_, draft| current_parts(draft, &project, revision, sequence));
+    if s.agent_bridge.previews.pending.len() >= MAX_PREVIEWS {
+        return Err(bad(CMD, "eight previews pending; discard an unused preview"));
+    }
+    let editor = editor_basis(s)?;
+    let mut staged = crate::poema_versions::draft_source(s, scope, version)?;
+    let changed = native_document::bounded_json(&project)? != native_document::bounded_json(&staged.project)?;
+    let document = native_document::read(&mut staged, &Value::Null)?;
+    let store = &mut s.agent_bridge.previews;
+    store.serial = store.serial.checked_add(1).ok_or_else(|| bad(CMD, "preview counter exhausted"))?;
+    let id = format!("preview-{}-{}", s.agent_bridge.owner, store.serial);
+    let reply = json!({"protocol":1,"preview":id,"expiresInMs":3600000,"document":document,"changed":changed,"results":[]});
+    native_document::bounded_json(&reply)?;
+    store.pending.insert(
+        id,
+        Prepared {
+            human: None,
+            basis: Arc::downgrade(&project),
+            revision,
+            sequence,
+            scope: Some(scope),
+            editor,
+            created: Instant::now(),
+            lifetime: DRAFT_LIFETIME,
+            draft: true,
+            project: staged.project,
+            state: staged.state,
+            results: vec![],
+            label: "Poema historical draft".into(),
+            changed,
+            history: None,
+            history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version: Some(version),
+            media: None,
+        },
+    );
+    Ok(reply)
+}
+/// Seal a command-created legacy target into one ordinary checked history
+/// selection. A caller cannot submit project JSON or alter the sealed result.
+pub(crate) fn preview_imported_version(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "agent.previewImportedVersion";
+    agent_bridge::guard(s, p, CMD)?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "preview" | "sequence" | "version" | "action" | "stamp" | "catalog"))) {
+        return Err(bad(CMD, "only original ticket, scoped preview, imported version and history selection are accepted"));
+    }
+    let source = p["preview"].as_str().ok_or_else(|| bad(CMD, "need a command-created preview"))?;
+    let scope = p["sequence"].as_u64().map(ItemId).ok_or_else(|| bad(CMD, "need exact sequence address"))?;
+    let restore = match p["action"].as_str() {
+        Some("checkout") => false,
+        Some("restore") => true,
+        _ => return Err(bad(CMD, "need checkout or restore")),
+    };
+    let (target, editor) = {
+        let prepared = s.agent_bridge.previews.pending.get(source).ok_or_else(|| bad(CMD, "unknown, discarded or consumed source preview"))?;
+        if !current(prepared, s)
+            || prepared.editor != editor_basis(s)?
+            || prepared.scope != Some(scope)
+            || prepared.draft
+            || prepared.history.is_some()
+            || prepared.restore_version.is_some()
+            || !prepared.history_basis.upgrade().is_some_and(|history| Arc::ptr_eq(&history, &s.sequence_history))
+        {
+            return Err(bad(CMD, "source preview expired or its project, editor, history or sequence scope changed"));
+        }
+        (prepared.project.clone(), prepared.editor.clone())
+    };
+    let mut selection = p.clone();
+    let object = selection.as_object_mut().ok_or_else(|| bad(CMD, "history selection missing"))?;
+    object.remove("preview");
+    object.remove("action");
+    let mut staged = crate::poema_versions::imported_selection(s, target, &selection, restore)?;
+    let version = crate::poema_versions::address(&staged.project, scope)?.ok_or_else(|| bad(CMD, "selected version missing"))?.version;
+    let project = s.project.clone();
+    let history = s.sequence_history.clone();
+    let revision = s.revision;
+    let sequence = s.state.active_sequence;
+    let changed = *staged.project != *project || *staged.sequence_history != *history;
+    let document = native_document::read(&mut staged, &Value::Null)?;
+    let store = &mut s.agent_bridge.previews;
+    let serial = store.serial.checked_add(1).ok_or_else(|| bad(CMD, "preview counter exhausted"))?;
+    let id = format!("preview-{}-{serial}", s.agent_bridge.owner);
+    let results = vec![json!({"importedVersion":p["version"],"version":version,"action":p["action"]})];
+    let reply = json!({"protocol":1,"preview":id,"expiresInMs":60000,"document":document,"changed":changed,"version":version,"sourceVersion":p["version"],"results":results});
+    native_document::bounded_json(&reply)?;
+    // Only private preview bookkeeping changes after all fallible checks. The
+    // live project/history/Undo remain untouched until normal commitPreview.
+    store.serial = serial;
+    store.pending.remove(source);
+    store.pending.insert(
+        id,
+        Prepared {
+            human: None,
+            basis: Arc::downgrade(&project),
+            revision,
+            sequence,
+            scope: Some(scope),
+            editor,
+            created: Instant::now(),
+            lifetime: LIFETIME,
+            draft: false,
+            project: staged.project,
+            state: staged.state,
+            results,
+            label: if restore { "Restore imported version" } else { "Checkout imported version" }.into(),
+            changed,
+            history: Some(staged.sequence_history),
+            history_basis: Arc::downgrade(&history),
+            restore_version: None,
+            media: None,
+        },
+    );
+    Ok(reply)
+}
+
+/// A missing legacy version may become an ordinary private historical draft,
+/// never a live selection or an early immutable-archive publication.
+pub(crate) fn preview_imported_version_draft(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "agent.previewImportedVersionDraft";
+    agent_bridge::guard(s, p, CMD)?;
+    if p.as_object().is_none_or(|p| p.keys().any(|k| !matches!(k.as_str(), "token" | "preview" | "sequence" | "version"))) {
+        return Err(bad(CMD, "need original ticket, command-created scoped preview and exact historical address"));
+    }
+    let source = p["preview"].as_str().ok_or_else(|| bad(CMD, "need command-created preview"))?;
+    let scope = p["sequence"].as_u64().map(ItemId).ok_or_else(|| bad(CMD, "need exact sequence address"))?;
+    let version = p["version"].as_u64().ok_or_else(|| bad(CMD, "need exact imported version"))?;
+    let prepared = s.agent_bridge.previews.pending.get(source).ok_or_else(|| bad(CMD, "unknown, discarded or consumed source preview"))?;
+    let editor = editor_basis(s)?;
+    if !current(prepared, s)
+        || prepared.editor != editor
+        || prepared.scope != Some(scope)
+        || prepared.draft
+        || prepared.history.is_some()
+        || prepared.restore_version.is_some()
+        || !prepared.history_basis.upgrade().is_some_and(|history| Arc::ptr_eq(&history, &s.sequence_history))
+    {
+        return Err(bad(CMD, "source preview or its project, editor, history or sequence scope changed"));
+    }
+    let mut selection = p.clone();
+    selection.as_object_mut().ok_or_else(|| bad(CMD, "selection missing"))?.remove("preview");
+    let mut staged = crate::poema_versions::imported_draft_source(s, prepared.project.clone(), &selection)?;
+    let document = native_document::read(&mut staged, &Value::Null)?;
+    let changed = *staged.project != *s.project;
+    let store = &mut s.agent_bridge.previews;
+    let serial = store.serial.checked_add(1).ok_or_else(|| bad(CMD, "preview counter exhausted"))?;
+    let id = format!("preview-{}-{serial}", s.agent_bridge.owner);
+    let reply = json!({"protocol":1,"preview":id,"expiresInMs":3600000,"document":document,"changed":changed,"results":[]});
+    native_document::bounded_json(&reply)?;
+    store.serial = serial;
+    store.pending.remove(source);
+    store.pending.insert(
+        id,
+        Prepared {
+            human: None,
+            basis: Arc::downgrade(&s.project),
+            revision: s.revision,
+            sequence: s.state.active_sequence,
+            scope: Some(scope),
+            editor,
+            created: Instant::now(),
+            lifetime: DRAFT_LIFETIME,
+            draft: true,
+            project: staged.project,
+            state: staged.state,
+            results: vec![],
+            label: "Poema imported historical draft".into(),
+            changed,
+            history: Some(staged.sequence_history),
+            history_basis: Arc::downgrade(&s.sequence_history),
+            restore_version: Some(version),
+            media: None,
+        },
+    );
+    Ok(reply)
+}
+fn current_parts(p: &Prepared, project: &Arc<Project>, revision: u64, sequence: Option<ItemId>) -> bool {
+    p.created.elapsed() < p.lifetime && p.revision == revision && p.sequence == sequence && p.basis.upgrade().is_some_and(|basis| Arc::ptr_eq(&basis, project))
+}
+fn checked_restore_stamp(s: &Session, p: &Prepared) -> Result<()> {
+    let Some(version) = p.restore_version else { return Ok(()) };
+    let scope = p.scope.ok_or_else(|| bad("agent.commitPreview", "historical draft scope missing"))?;
+    let root = crate::poema_versions::address(&s.project, scope)?.ok_or_else(|| bad("agent.commitPreview", "current version missing"))?;
+    let item = p.project.item(scope).ok_or_else(|| bad("agent.commitPreview", "historical sequence missing"))?;
+    let meta: Value =
+        serde_json::from_str(item.metadata.get(crate::poema_metadata::KEY).ok_or_else(|| bad("agent.commitPreview", "historical metadata missing"))?)
+            .map_err(|e| bad("agent.commitPreview", e.to_string()))?;
+    let reason = meta["root"]["diff"]["restore_reason"].as_str();
+    let candidate = crate::poema_versions::address(&p.project, scope)?.ok_or_else(|| bad("agent.commitPreview", "restored version missing"))?;
+    let created = meta["root"]["created"].as_str();
+
+    if candidate.project != root.project
+        || candidate.alias != root.alias
+        || !created.is_some_and(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+        || !meta["fields"]
+            .as_array()
+            .is_some_and(|fields| ["version", "created", "author", "diff", "restored_from"].iter().all(|key| fields.iter().any(|v| v.as_str() == Some(*key))))
+        || meta["root"]["version"].as_u64().is_none_or(|v| v <= root.version)
+        || meta["root"]["author"] != "agent"
+        || meta["root"]["diff"]["author"] != "agent"
+        || meta["root"]["restored_from"].as_u64() != Some(version)
+        || meta["root"]["diff"]["restored_from"].as_u64() != Some(version)
+        || !reason.is_some_and(|r| !r.trim().is_empty() && r.len() <= 4096)
+    {
+        return Err(bad("agent.commitPreview", "historical draft needs its final new-version agent stamp and editor-grounded restore reason"));
+    }
+    Ok(())
 }
 pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     agent_bridge::guard(s, p, "agent.commitPreview")?;
@@ -243,11 +477,24 @@ pub(crate) fn commit(s: &mut Session, p: &Value) -> Result<Value> {
     if !current(prepared, s) || prepared.editor != editor_basis(s)? {
         return Err(bad("agent.commitPreview", "preview expired or project/editor state changed; prepare again"));
     }
+    checked_restore_stamp(s, prepared)?;
+    let history = if prepared.restore_version.is_some() {
+        if let Some(history) = &prepared.history {
+            let mut source = Session::new(s.services.clone());
+            source.project = s.project.clone();
+            source.sequence_history = history.clone();
+            Some(crate::poema_versions::captured(&source, &prepared.project)?)
+        } else {
+            None
+        }
+    } else {
+        prepared.history.clone()
+    };
     let prepared = s.agent_bridge.previews.pending.remove(id).ok_or_else(|| bad("agent.commitPreview", "preview no longer available"))?;
     if !prepared.changed {
         return Ok(json!({"changed":false,"revision":s.revision,"results":prepared.results}));
     }
-    let mut result = if let Some(history) = prepared.history {
+    let mut result = if let Some(history) = history {
         // Every fallible check has run in the private stage. Audit-only changes
         // preserve any existing cut Undo owner, and never add a fake cut edit.
         let cut_changed = native_document::bounded_json(&prepared.project)? != native_document::bounded_json(&s.project)?;
@@ -726,4 +973,14 @@ mod scoped_tests {
         assert_eq!(s.history.undo.len(), depth);
         assert!(events.try_recv().is_err());
     }
+}
+
+pub(crate) fn human_intent(s: &Session, p: &Value) -> Option<crate::poema_finish_records::HumanIntent> {
+    let prepared = s.agent_bridge.previews.pending.get(p["preview"].as_str()?)?;
+    if !current(prepared, s) {
+        return None;
+    }
+    let mut intent = prepared.human.clone()?;
+    intent.sequence = prepared.scope.or(prepared.sequence).map(|id| id.0);
+    Some(intent)
 }

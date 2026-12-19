@@ -266,9 +266,21 @@ pub(super) fn draw_clip(
         let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
         label = if label.is_empty() { speed } else { format!("{label} {speed}") };
     }
+    let mut name_x = body.min.x + 6.0;
+    if let Some(text) = app.tl.sync_labels.as_ref().and_then(|(_, labels)| labels.get(&it.id)) {
+        let glyphs = clip_p.layout_no_wrap(text.clone(), Tokens::ui(11.0), Color32::WHITE);
+        let size = vec2(glyphs.size().x + 6.0, 14.0);
+        let left = (body.min.x + 3.0).max(clip_p.clip_rect().left());
+        if left + size.x <= body.max.x - 1.0 {
+            let badge = Rect::from_min_size(pos2(left, body.min.y + 1.5), size);
+            clip_p.rect_filled(badge, 2.0, Color32::from_rgb(147, 41, 47));
+            clip_p.galley(badge.center() - glyphs.size() * 0.5, glyphs, Color32::WHITE);
+            name_x = badge.right() + 4.0;
+        }
+    }
     if w > 24.0 && !label.is_empty() {
         clip_p.text(
-            pos2(body.min.x + 6.0, body.min.y + 8.5),
+            pos2(name_x, body.min.y + 8.5),
             Align2::LEFT_CENTER,
             label,
             Tokens::ui(11.5),

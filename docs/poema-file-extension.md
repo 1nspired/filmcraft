@@ -1,10 +1,55 @@
 # Poema essential state in fcproj files
 
+Camera-program work in development uses extension **v14** for the native
+`poema.cameraProgram.v1` component bindings, virtual/stored presentation,
+independent link/sync intent, import-conform residuals and offset receipts.
+The audible source/record clocks stay in ordinary native audio clips. Current
+or archived camera-program state requires v14; a mislabeled older extension
+refuses. Files without this feature retain their prior writer version. The
+v7 floor, reserved v11, v12 audio auditions, v13 trips, Unix lease restriction
+and upstream schema/craft-libs numbers remain unchanged. This family is not
+qualified until its import, Undo, persistence and render proofs pass.
+The existing audio-audition hostile future-version input advances v14 to v15;
+every refusal assertion stays unchanged. A separate codec test preserves
+current and archived-only camera bindings and rejects a v13 downgrade.
+
+Unresolved linked timing uses extension **v15** only when current or archived
+state contains `poema.linkTimingAmbiguous.v1`. That bounded sequence metadata
+retains unresolved group ids through movement and zero clamps; baseline and sync
+are not reconstructed. Only explicit re-link/sync registration removes a live
+mark. Ordinary files retain their prior format/version. Older readers refuse
+v15; upstream schema numbers and craft-libs are unchanged.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
 
-Extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
+## Current writer floor and the reserved v11
+
+On this normal branch, a project with Poema state or essential history is
+written with extension **at least v7**, even if its individual fields originated
+in v1–v6. Older supported extension files still load with their existing
+meanings. Ordinary projects without Poema state/history keep the upstream tag
+and schema and receive no extension.
+
+| State present in the live project or essential history | Current writer version |
+|---|---:|
+| Any Poema extension state/history, without a later condition below | 7 |
+| Nonempty assembly audit index | 8 |
+| Source-anchored scratch windows/isolation in current or archived graphs | 9 |
+| Nonempty fitted-window choice ledger | 10 |
+| Recorder audio-sync auditions in current or archived graphs | 12 |
+
+The writer checks these conditions in descending precedence: audio auditions,
+fitted-window choices, scratch state, assembly audits, then the v7 floor. A
+historical audition therefore still requires v12 after the current cut changes.
+**v11 stays reserved for the unreleased draft**. This normal
+branch does not write v11 and explicitly refuses to read an extension labeled
+v11. Film defaults use v16. The numbering gap
+is deliberate, not an accidental migration or permission to reinterpret v11.
+Upstream SCHEMA_VERSION and craft-fcproj-format stay unchanged.
+
+Historical extension version 6 retains versions 1–5’s fields and stores exact typed-project paths and values for native clip identity and source tails, programme extent, explicit mono/stereo laws, additive lanes and provenance, scalar Cubic/tangent data, optional clip audio fades and Poema metadata. Native immutable sequence history is essential extension state, outside optional view data. Geometry remains the native Project in memory; the extension is persistence, never a second timeline writer. Core enum/effect placeholders cannot be opened without the required discriminator. Entry paths, duplicates, counts, depth and file size are bounded; unknown extension versions and any state lost during typed decoding refuse the file. Future migrations must advance only the extension's own version.
 
 The one-time legacy reader accepts the fork's v16–v22 meaning, applies the last common upstream schema migrations, and retains the complete original typed state and history. Distinctive Poema fields/metadata or history identify old managed files automatically. Empty historical files whose numbers could also name a future upstream file need explicit `decode_legacy_poema`; the ordinary reader continues to refuse unknown future schemas. Never apply Poema meanings to upstream's v16–v19 numbers.
 
@@ -373,13 +418,168 @@ cleanup of known private preview ids waits for verified owner/drive checks; a
 blocked runtime first requires explicit reconciliation. No edit is replayed and
 the drive guard is never bypassed.
 
-## Film-wide defaults and empty clocks (Poema extension v11)
+## Editor audio-sync auditions (extension v12)
+
+The editor's propose/next/nudge actions audition recorder sound in the current
+cut and mute camera scratch, labelled proposed. They are distinct from held
+agent proposals and finishes: there is no acceptance action. The current
+`Project.poema_audio_sync` map is normal undoable native state, keyed by host
+film id, with bounded validated JSON values preserving the existing caller's
+rankings, rejected candidates and cumulative nudge. It is not an essential audit
+outside Undo and never supplies physical clip geometry.
+
+A project preview may update it only alongside an explicit nonempty edit scope
+owned by that film. A sequence-scoped batch still refuses project-state edits.
+Physical sound, scratch muting, and the global audition state publish together;
+one Undo restores their preceding state.
+
+Only files containing this state in the current project or retained archive
+require v12. The live map is extracted into the mandatory Poema extension, never
+upstream's core schema. Older readers refuse rather than dropping the audition.
+Malformed or mislabeled current/archive state refuses. Existing files retain
+their prior extension version; upstream numbering and craft-libs are unchanged.
+Version 11 is reserved for the separate, held film-format work and is explicitly
+unsupported on this branch; supporting it requires composing and qualifying that
+implementation, not accepting its number alone. Original fixtures: @1nspired.
+
+The same v12 feature retains an optional native editorial `track_order` for
+cross-kind presentation (for example, a Sync audio lane appended after the empty
+caption lane). It must name every physical lane exactly once and cannot reorder
+lanes within any kind. Actual native audio/video lane order still determines
+mixing and compositing. Old readers refuse this presentation state even if an
+audition map is absent; the order participates in normal native Undo.
+
+Retained current audition state marks a project as managed even when no item
+retains editorial metadata. Save/open/copy keep the existing Unix file lease;
+non-Unix save/copy/autosave refuse before any write. Ordinary empty-map projects
+retain their existing ownership behavior. The synthetic ownership test runs on
+every platform, asserting the intended lease or refusal without a cfg skip.
+
+## Superseding a pending music-video finish
+
+`poema.clearHeld` clears the live pending-finish pointer inside a checked native
+batch, without deleting its immutable candidate archive. A direct replacement
+finish includes it in the same preview and commit as the new cut/version, so
+one Undo restores both the standing cut and its prior pending pointer. Invalid
+aliases, a missing candidate archive and a rejected later operation retain the
+original state. An ordinary sequence without Poema editorial identity refuses
+the command.
+
+This adds no persisted field or extension migration. The existing writer floor,
+reserved v11, upstream schema and craft-libs revision stay unchanged. The
+existing Unix-only managed-file lease policy also stays unchanged.
+
+
+## Operational walked-trip state (v13)
+
+`poema.walk.v1` on a managed sequence stores its bounded current department,
+ordered stop receipts, staging, retry count, paced wait and cumulative tally.
+It is command-owned Project state and participates in normal native Undo,
+save/copy/reopen and autosave. It is separate from the immutable picture/sound
+cut and catalog record: opening a department never rewrites an archived cut.
+Its signature exclusion is identical in scope to the operational held pointer;
+picture, sound, sources, carriers, other annotations and catalog remain signed.
+Archived snapshots retain their original trip data; future cut publication
+cannot mutate them. Historical cut selection retains the live trip state.
+Current or archive-only trip data requires extension v13; v11 stays reserved.
+No upstream schema/dependency/UI/renderer change. Managed files remain Unix-only.
+
+## Sequence filing and immutable cuts
+
+`poema.fileSequence` changes only the current sequence record's `bin` and,
+when filing into an event, removes `superseded`. The complete action is one
+native edit and Undo. Existing archive snapshots and their full-item signature
+algorithm remain unchanged. Later publication permits only those two catalog
+fields to differ from an independently verified archive; every other field,
+media interpretation, setting and allocator value remains covered by the
+original signature. Historical cut selection retains current catalog filing.
+
+For a pending finish, filing first verifies its exact live base and then updates
+that base in the same native edit. Approval adopts the immutable candidate cut
+while retaining current filing; rejection retains the standing cut and filing.
+An already-diverged base refuses. An archived or held import without a native
+sequence record still needs its bootstrap proof. This adds no persisted field,
+extension migration, renderer, dependency, UI or upstream schema change. The
+v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
+
+### Saved camera receipt history
+
+The existing required version14 camera-program binding also retains saved
+scratch-offset receipts when their field presence, schema, counts and existing
+256-record/128KiB bounds are proved. No upstream schema or extension version is
+added. A receipt is historical evidence: its range, rate, target and census may
+describe an earlier cut. Importing one never executes its target or changes
+current synchronization, source clocks, clip identities or audibility.
+
+Opaque receipt ids and ordered repeated ids are preserved, as existing native
+offset commands allow. Absent versus empty history stays distinct. Invalid or
+unproved history refuses before publication. Current source/record conformance,
+rich-profile and residual-edit fences remain in force. This is separate from
+full historical-version import and does not qualify the UI202-held work.
+
+### Command-built retained historical agent drafts
+
+`agent.previewImportedVersionDraft` accepts only an original ticket, a scoped command-created preview, and the exact sequence/version address. It uses the same legacy-floor, immutable standing-checkpoint, namespace and outside-sequence guards as human historical import. The imported target and all amended graphs remain private. Cancellation/discard does not add an archive entry. Final publication requires the existing editor-grounded agent restore stamp; the immutable target and new agent head enter history together with one owned edit. Undo restores the previous current cut while retaining the append-only history. Stale editor/project/history basis, replacement JSON and replay refuse. This uses existing history encoding; no extension or upstream schema version changes.
+
+## Bound camera-program editing and receipt retention
+
+Every native clone-and-check edit validates camera bindings, including ordinary
+FilmCraft trims. An edit that strands virtual sound refuses before project,
+Undo or journal publication. Edit bound picture and sound together, or use the
+existing camera-audio materialization command before independent edits. Ordinary
+unbound sequences retain FilmCraft behavior.
+
+The current camera program keeps a recent receipt suffix within both 256 entries
+and 128 KiB of total serialized camera metadata. A new offset rotates the oldest
+receipts instead of permanently disabling later offsets or materialization.
+Undo and immutable essential-history snapshots retain their own prior receipt
+values; the current suffix is not a complete historical ledger. Fresh import
+still enforces its existing receipt bounds. No extension version changes.
+
+## Caption replacement ownership
+
+`poema.replaceCaptions` replaces the complete track set named by
+`poema.captionItems.v1`, which must still exist in the sequence. Other caption
+tracks are outside that command's ownership: their cues, style, language,
+settings and position in the track list remain unchanged. Naming an extra
+track, omitting an evidenced track, or targeting a missing track refuses the
+whole edit.
+
+Replacement preserves the existing style of each owned track and changes only
+its cues and editorial evidence. Fresh `poema.importCaptions` still requires
+empty default-style tracks for its own targets. Cue replacement remains one
+Undo step; a no-op does not add one. This changes neither the project format
+nor the extension version, and does not authorize Poema to export or regenerate
+a person's extra caption track.
+
+Optional cue evidence `fixes` is an ordered list of transcript-fix ids, bounded
+to 2,048 unique, nonempty ids of at most 160 bytes each and covered by the
+existing 256 KiB evidence limit. Attaching that evidence to an otherwise
+unchanged cue preserves its physical caption id. It grants no authority to
+withdraw a transcript correction; the host's person-action policy owns that.
+
+Sync-locked extra caption tracks follow the native caption insert/extract clock
+law through Poema picture ripples. Picture reorders carry cues contained in
+the moved shots while retaining their text, duration and ids. A cue crossing a
+moved cut needs to be split first; a locked caption track cannot be moved by
+that edit. Ordinary FilmCraft ripple trims and picture moves use the same
+caption clock law. Disabled sync lock retains the editor's independent clock.
+These commands do not make extra tracks part of Poema's caption evidence.
+
+`poema.moveProgramme` uses the ordinary checked move while deferring only the
+evidenced cue tracks during a private Poema geometry prefix. The host rebuilds
+those cues after the whole prefix, in the same guarded batch and Undo. Extra
+tracks continue to follow every move through the ordinary caption clock law.
+This avoids moving a generated sentence across a temporary cut before its
+replacement is planned. Ordinary FilmCraft moves retain full caption carriage.
+
+## Film-wide defaults and empty clocks (Poema extension v16)
 
 The optional project `poema_film_format` holds the owning Poema project id and
 bounded, exact JSON for fps, width, height and optional aspect. It is essential
 snapshot/Undo data, never an upstream project preference or a host-side second
 writer. Only files containing it in live or archived state require extension
-v11; older/plain files retain their previous encoding. The field is removed
+v16; older/plain files retain their previous encoding. The field is removed
 from the upstream core section. Missing, foreign, downgraded or untagged state
 refuses rather than silently dropping it. Upstream schema numbers and craft-libs
 are unchanged; upstream FilmCraft refuses the mandatory Poema extension tag.

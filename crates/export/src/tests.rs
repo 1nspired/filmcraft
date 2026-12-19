@@ -42,6 +42,106 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
     (Arc::new(p), seq, m)
 }
 
+// Own generated red/tone; this exercises the real H264/AAC muxer, not a
+// constant-only option check. Fractional-rate edit durations lost half a
+// millisecond with the default movie clock. The small multi-rate export may
+// take over one second because it encodes and parses both ordinary/owned files.
+#[test]
+fn poema_movie_edits_keep_exact_fractional_frame_duration_and_ordinary_clock_stays_upstream() {
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_59_94] {
+        for managed in [false, true] {
+            let (mut project, sequence, media) = project();
+            let p = Arc::make_mut(&mut project);
+            p.sequence_mut(sequence).unwrap().settings.frame_rate = rate;
+            if managed {
+                p.item_mut(sequence).unwrap().metadata.insert("poema.editorial.v1".into(), "{}".into());
+            }
+            let frames = if rate == FrameRate::FPS_59_94 { 30 } else { 12 };
+            let output = tmp(&format!("poema-clock-{}-{managed}.mp4", rate.num));
+            let settings = ExportSettings {
+                format: Format::H264,
+                poema_exact_presentation: managed,
+                path: output.clone(),
+                range: Some(TimeRange::new(Tick::ZERO, rate.tick_of(frames))),
+                hardware_encoding: HardwareEncoding::Off,
+                ..Default::default()
+            };
+            let result = export(&project, sequence, &settings, &media, &Progress::default()).unwrap();
+            assert_eq!(result.frames, frames as u64);
+            let bytes: Arc<[u8]> = std::fs::read(output).unwrap().into();
+            let file = filmcraft_isobmff::open(bytes).unwrap();
+            let video = &file.tracks[file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap()];
+            assert_eq!(video.samples.len(), frames as usize);
+            if managed {
+                assert_eq!(i128::from(file.timescale) % i128::from(rate.num), 0);
+                assert_eq!(file.timescale % 48000, 0);
+                let edit = &video.edits[0];
+                assert_eq!(i128::from(edit.segment_duration) * i128::from(rate.num), i128::from(frames) * i128::from(rate.den) * i128::from(file.timescale));
+            } else {
+                assert_eq!(file.timescale, 1000, "the ordinary writer keeps its upstream movie clock");
+            }
+        }
+    }
+}
+
+// A one-frame range exposes AAC padding even when its video edit is exact.
+// Own generated red/tone; the intended sample span comes independently from
+// the rational absolute range edges, never from the encoded track.
+#[test]
+fn poema_aac_presentation_stops_at_the_sample_edge_and_ordinary_padding_stays_upstream() {
+    for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_59_94] {
+        for (managed, exact, format) in
+            [(false, false, Format::H264), (true, false, Format::H264), (true, true, Format::H264), (false, true, Format::H264), (true, true, Format::ProRes)]
+        {
+            let (mut project, sequence, media) = project();
+            let p = Arc::make_mut(&mut project);
+            p.sequence_mut(sequence).unwrap().settings.frame_rate = rate;
+            if managed {
+                p.item_mut(sequence).unwrap().metadata.insert("poema.editorial.v1".into(), "{}".into());
+            }
+            let output = tmp(&format!("poema-aac-end-{}-{managed}-{exact}-{format:?}.mp4", rate.num));
+            let settings = ExportSettings {
+                format,
+                poema_exact_presentation: exact,
+                path: output.clone(),
+                range: Some(TimeRange::new(rate.tick_of(3), rate.tick_of(1))),
+                hardware_encoding: HardwareEncoding::Off,
+                h264_intra_only: true,
+                ..Default::default()
+            };
+            if exact && (!managed || format != Format::H264) {
+                let error = export(&project, sequence, &settings, &media, &Progress::default()).unwrap_err();
+                assert!(matches!(error, crate::ExportError::Unsupported(_)));
+                assert!(!std::path::Path::new(&output).exists(), "unproved exact-presentation requests refuse before output creation");
+                continue;
+            }
+            let result = export(&project, sequence, &settings, &media, &Progress::default()).unwrap();
+            assert_eq!(result.frames, 1);
+            let bytes: Arc<[u8]> = std::fs::read(output).unwrap().into();
+            let file = filmcraft_isobmff::open(bytes).unwrap();
+            let video = &file.tracks[file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap()];
+            let audio = &file.tracks[file.track_of_kind(filmcraft_isobmff::TrackKind::Audio).unwrap()];
+            assert_eq!(video.samples.len(), 1);
+            let block = audio.samples[0].duration;
+            if exact {
+                let sample_at = |frame: u64| frame * 48000 * u64::try_from(rate.den).unwrap() / u64::try_from(rate.num).unwrap();
+                let samples = sample_at(4) - sample_at(3);
+                let priming = u64::try_from(audio.edits[0].media_time).unwrap();
+                assert_eq!(audio.samples.iter().map(|sample| u64::from(sample.duration)).sum::<u64>(), samples + priming);
+                assert_eq!(audio.duration, samples + priming);
+                assert_eq!(audio.edits[0].segment_duration * 48000, samples * u64::from(file.timescale));
+                assert_eq!(audio.tkhd_duration, audio.edits[0].segment_duration);
+                assert!(audio.samples.last().unwrap().duration < block, "the codec block's padded tail is not presentation time");
+                let delta = (i128::from(file.duration) * i128::from(rate.num) - i128::from(file.timescale) * i128::from(rate.den)).abs();
+                assert!(delta * 48000 <= i128::from(file.timescale) * i128::from(rate.num), "container ends within one sample of its one-frame range");
+            } else {
+                assert_eq!(file.timescale, 1000);
+                assert!(audio.samples.iter().all(|sample| sample.duration == block), "ordinary AAC packet durations remain upstream");
+            }
+        }
+    }
+}
+
 fn tmp(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("fc-export-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();

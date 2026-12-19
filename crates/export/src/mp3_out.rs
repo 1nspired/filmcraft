@@ -12,6 +12,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
+use crate::film_master::MasterPlan;
 use crate::{ExportError, ExportSettings, Out, Progress, Result};
 
 /// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
@@ -22,6 +23,7 @@ pub(crate) fn export(
     range: TimeRange,
     sources: &dyn SourceProvider,
     progress: &Progress,
+    master: Option<MasterPlan>,
 ) -> Result<(u64, u64)> {
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let seq_sr = project.sequence(seq).ok_or(ExportError::NoSequence)?.settings.sample_rate;
@@ -30,6 +32,9 @@ pub(crate) fn export(
     s.audio.sample_rate = Some(rate);
     s.audio.channels = channels;
     let mut a = AudioOut::new(project.clone(), seq, &s, range)?;
+    if let Some(plan) = master {
+        a.set_master(plan);
+    }
     let cfg = craft_audio::mp3::Config::cbr(a.sr, a.channels, kbps);
     let mut enc = craft_audio::mp3::Encoder::new(cfg).map_err(|e| ExportError::Encode(e.to_string()))?;
     let frames = a.remaining();
@@ -41,6 +46,7 @@ pub(crate) fn export(
     }
     a.measure(&s, sources, &cancelled)?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
+    *progress.film_master.lock().unwrap_or_else(|e| e.into_inner()) = a.film_master;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
     while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {

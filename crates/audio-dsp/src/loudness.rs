@@ -4,8 +4,11 @@
 //!   derived from their analog prototypes (centre frequency, Q, gain) through the bilinear
 //!   transform, so any sample rate is supported; at 48 kHz they reproduce the coefficient table in
 //!   the recommendation.
-//! * Momentary (400 ms), short-term (3 s) windows are evaluated every 100 ms (75 % overlap for the
-//!   400 ms gating blocks, as specified).
+//! * Momentary (400 ms) and short-term (3 s) windows are evaluated every 5 ms, so their maxima
+//!   catch a burst wherever it starts (EBU Tech 3341 cases 10, 11, 13 and 14 allow ±0.1 LU, which
+//!   a 100 ms grid misses by up to 0.6 LU). The 400 ms gating blocks for integrated loudness stay
+//!   on the 100 ms grid (75 % overlap) BS.1770 specifies, and loudness range uses the short-term
+//!   value every 100 ms.
 //! * Integrated loudness uses the two-stage gate (−70 LUFS absolute, −10 LU relative). Gating
 //!   blocks are accumulated in a fixed 0.01 LU histogram that also stores exact energy sums, so the
 //!   meter can run for arbitrarily long programmes without allocating and the result is exact up
@@ -22,10 +25,14 @@ const HIST_MIN: f64 = -70.0;
 const HIST_MAX: f64 = 20.0;
 const HIST_STEP: f64 = 0.01;
 const HIST_BINS: usize = ((HIST_MAX - HIST_MIN) / HIST_STEP) as usize;
-/// Short-term window in 100 ms sub-blocks.
-const ST_SUBBLOCKS: usize = 30;
-/// Momentary window in 100 ms sub-blocks.
-const M_SUBBLOCKS: usize = 4;
+/// Meter ticks per second: momentary and short-term are evaluated every 5 ms.
+const TICK_HZ: f64 = 200.0;
+/// Ticks per 100 ms gating step.
+const GATE_TICKS: u64 = 20;
+/// Short-term window (3 s) in ticks.
+const ST_TICKS: usize = 600;
+/// Momentary window (400 ms) in ticks.
+const M_TICKS: usize = 80;
 
 /// Loudness of a mean-square energy (already channel-weighted), in LUFS.
 #[inline]
@@ -133,12 +140,14 @@ pub struct LoudnessMeter {
     pre: Coeffs,
     rlb: Coeffs,
     filt: Vec<(Biquad, Biquad)>,
-    /// Per-channel sum of squares in the current 100 ms sub-block.
+    /// Per-channel sum of squares in the current 5 ms tick.
     acc: Vec<f64>,
+    /// Length of the current tick in samples (ticks end on the sample nearest each 5 ms, so a
+    /// 100 ms step is exact at any whole-hertz rate).
     sub_len: usize,
     sub_pos: usize,
-    /// Ring of (weighted energy sum, sample count) for the last 30 sub-blocks.
-    ring: [(f64, usize); ST_SUBBLOCKS],
+    /// Ring of (weighted energy sum, sample count) for the last 3 s of ticks.
+    ring: Vec<(f64, usize)>,
     ring_pos: usize,
     subblocks_seen: u64,
     momentary: f64,
@@ -157,7 +166,7 @@ impl LoudnessMeter {
     /// A meter for `channels` channels at `sample_rate` Hz with default BS.1770 weights.
     pub fn new(sample_rate: f64, channels: usize) -> Self {
         let channels = channels.max(1);
-        let sub_len = ((sample_rate * 0.1).round() as usize).max(1);
+        let sub_len = Self::tick_len(sample_rate, 0);
         LoudnessMeter {
             sample_rate,
             channels,
@@ -168,7 +177,7 @@ impl LoudnessMeter {
             acc: vec![0.0; channels],
             sub_len,
             sub_pos: 0,
-            ring: [(0.0, 0); ST_SUBBLOCKS],
+            ring: vec![(0.0, 0); ST_TICKS],
             ring_pos: 0,
             subblocks_seen: 0,
             momentary: f64::NEG_INFINITY,
@@ -182,6 +191,12 @@ impl LoudnessMeter {
             bank: PolyphaseBank::new(true_peak_factor(sample_rate)),
             interp: vec![Interpolator::default(); channels],
         }
+    }
+
+    /// Samples in tick `k`: from the sample nearest `k · 5 ms` to the one nearest `(k+1) · 5 ms`.
+    fn tick_len(sample_rate: f64, k: u64) -> usize {
+        let edge = |k: u64| (k as f64 * sample_rate / TICK_HZ).round() as u64;
+        (edge(k + 1).saturating_sub(edge(k)) as usize).max(1)
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -211,7 +226,8 @@ impl LoudnessMeter {
         self.true_peak.iter_mut().for_each(|p| *p = 0.0);
         self.interp.iter_mut().for_each(Interpolator::reset);
         self.sub_pos = 0;
-        self.ring = [(0.0, 0); ST_SUBBLOCKS];
+        self.ring.iter_mut().for_each(|r| *r = (0.0, 0));
+        self.sub_len = Self::tick_len(self.sample_rate, 0);
         self.ring_pos = 0;
         self.subblocks_seen = 0;
         self.momentary = f64::NEG_INFINITY;
@@ -287,36 +303,51 @@ impl LoudnessMeter {
             self.acc[ch] = 0.0;
         }
         self.ring[self.ring_pos] = (e, self.sub_pos);
-        self.ring_pos = (self.ring_pos + 1) % ST_SUBBLOCKS;
+        self.ring_pos = (self.ring_pos + 1) % ST_TICKS;
         self.sub_pos = 0;
         self.subblocks_seen += 1;
+        self.sub_len = Self::tick_len(self.sample_rate, self.subblocks_seen);
 
-        let window = |k: usize, ring: &[(f64, usize); ST_SUBBLOCKS], pos: usize, sub_len: usize| {
-            let mut s = 0.0;
+        // Mean square over the last `k` ticks, by their actual sample counts; before `k` ticks
+        // have been seen, the part of the window before the start counts as silence.
+        let seen = self.subblocks_seen;
+        let sr = self.sample_rate;
+        let window = |k: usize| {
+            let (mut s, mut n) = (0.0, 0usize);
             for i in 0..k {
-                s += ring[(pos + ST_SUBBLOCKS - 1 - i) % ST_SUBBLOCKS].0;
+                let (e, c) = self.ring[(self.ring_pos + ST_TICKS - 1 - i) % ST_TICKS];
+                s += e;
+                n += c;
             }
-            s / (k * sub_len) as f64
+            if seen < k as u64 {
+                n = n.max((k as f64 * sr / TICK_HZ).round() as usize);
+            }
+            if n == 0 { 0.0 } else { s / n as f64 }
         };
-        let em = window(M_SUBBLOCKS, &self.ring, self.ring_pos, self.sub_len);
-        let es = window(ST_SUBBLOCKS, &self.ring, self.ring_pos, self.sub_len);
+        let em = window(M_TICKS);
+        let es = window(ST_TICKS);
         self.momentary = energy_to_lufs(em);
         self.short_term = energy_to_lufs(es);
-        if self.subblocks_seen >= M_SUBBLOCKS as u64 {
-            self.integrated_hist.add(em);
+        let gate_step = self.subblocks_seen.is_multiple_of(GATE_TICKS);
+        if self.subblocks_seen >= M_TICKS as u64 {
             self.max_momentary = self.max_momentary.max(self.momentary);
+            if gate_step {
+                self.integrated_hist.add(em);
+            }
         }
-        if self.subblocks_seen >= ST_SUBBLOCKS as u64 {
-            self.lra_hist.add(es);
+        if self.subblocks_seen >= ST_TICKS as u64 {
             self.max_short_term = self.max_short_term.max(self.short_term);
+            if gate_step {
+                self.lra_hist.add(es);
+            }
         }
     }
 
-    /// Momentary loudness (last 400 ms), LUFS; updated every 100 ms. −∞ for silence.
+    /// Momentary loudness (last 400 ms), LUFS; updated every 5 ms. −∞ for silence.
     pub fn momentary(&self) -> f64 {
         self.momentary
     }
-    /// Short-term loudness (last 3 s), LUFS; updated every 100 ms.
+    /// Short-term loudness (last 3 s), LUFS; updated every 5 ms.
     pub fn short_term(&self) -> f64 {
         self.short_term
     }

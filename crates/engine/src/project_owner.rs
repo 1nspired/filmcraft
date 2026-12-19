@@ -44,7 +44,7 @@ pub(crate) fn platform(project: &Project) -> Result<()> {
     Ok(())
 }
 fn marked(project: &Project) -> bool {
-    project.items.values().any(|item| item.metadata.contains_key("poema.editorial.v1"))
+    !project.poema_audio_sync.is_empty() || project.items.values().any(|item| item.metadata.contains_key("poema.editorial.v1"))
 }
 fn present(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
@@ -559,6 +559,54 @@ mod tests {
         lease.save_background(b"fresh worker", lease.epoch()).unwrap();
         assert_eq!(fs::read(dir.join("queued.fcproj")).unwrap(), b"fresh worker");
         drop(lease);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod audio_audition_tests {
+    use super::*;
+    use serde_json::json;
+
+    // Original synthetic state by @1nspired. Every platform runs this test;
+    // Windows checks the intended refusal, without implementing new leases.
+    #[test]
+    fn audio_audition_only_files_require_managed_ownership_and_platform_refusal() {
+        let dir = std::env::temp_dir().join(format!("fc-audition-owner-{}", crate::agent_bridge::fresh_owner()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("audition.fcproj");
+        let mut project = Project::new("Own retained audition state");
+        project.poema_audio_sync.insert("p_audio".into(),json!({"state":"proposed","timeline":"q_audio","rank":1,"reference":"camera","candidate":"recorder","peak":0.75,"confidence_10":7.5,"delta_s":0.25,"rejected":[],"candidates":[{"key":"recorder","asset_ids":["sound"],"delta_s":0.25,"peak":0.75,"rank":1,"reference":"camera","reference_name":"Own generated scratch"}]}).to_string());
+        filmcraft_project::validate_audio_sync_state(&project).unwrap();
+        assert!(required(&project, file.to_str().unwrap()).unwrap());
+        let mut a = Session { project: Arc::new(project), ..Session::default() };
+        let before = a.project.clone();
+        if cfg!(unix) {
+            a.execute("file.saveAs", json!({"path":file})).unwrap();
+            assert!(a.project_lease.is_some());
+            let bytes = fs::read(&file).unwrap();
+            assert_eq!(filmcraft_format::decode(&bytes).unwrap().project.poema_audio_sync, before.poema_audio_sync);
+            let mut b = Session::default();
+            let empty = b.project.clone();
+            assert!(b.execute("file.open", json!({"path":file})).is_err());
+            assert!(Arc::ptr_eq(&empty, &b.project));
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            drop(a);
+            b.execute("file.open", json!({"path":file})).unwrap();
+            assert!(b.project_lease.is_some());
+            assert_eq!(b.project.poema_audio_sync, before.poema_audio_sync);
+            drop(b);
+        } else {
+            for command in ["file.saveAs", "file.saveCopy"] {
+                let error = a.execute(command, json!({"path":file})).unwrap_err().to_string();
+                assert!(error.contains("managed file leases are not proved on this platform"), "{error}");
+                assert!(Arc::ptr_eq(&before, &a.project));
+                assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+            }
+            let error = a.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap_err().to_string();
+            assert!(error.contains("managed file leases are not proved on this platform"), "{error}");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -13,6 +13,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
+use crate::film_master::MasterPlan;
 use crate::{AudioEncoder, ExportError, ExportSettings, Format, Out, Progress, Result, audio_factories};
 
 /// Whether `path` asks for a raw ADTS stream rather than an MPEG-4 file.
@@ -81,9 +82,13 @@ pub(crate) fn export(
     range: TimeRange,
     sources: &dyn SourceProvider,
     progress: &Progress,
+    master: Option<MasterPlan>,
 ) -> Result<(u64, u64)> {
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let mut a = AudioOut::new(project.clone(), seq, settings, range)?;
+    if let Some(plan) = master {
+        a.set_master(plan);
+    }
     let mut enc: Box<dyn AudioEncoder> = audio_factories()
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -100,6 +105,7 @@ pub(crate) fn export(
     }
     a.measure(settings, sources, &cancelled)?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
+    *progress.film_master.lock().unwrap_or_else(|e| e.into_inner()) = a.film_master;
     let mut sink = if is_adts_path(&settings.path) {
         let CodecConfig::Aac(cfg) = &entry.codec else {
             return Err(ExportError::Encode("AAC: the encoder's sample entry is not AAC".into()));

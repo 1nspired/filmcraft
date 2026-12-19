@@ -185,21 +185,37 @@ fn a_newer_revision_keeps_the_frame_being_rendered() {
 #[test]
 fn queued_frames_do_not_poll_the_ui() {
     let mut d = Driver::demo();
-    // a frame server with no workers keeps its queue: what a slow backlog looks like to the UI
     let (pool, services, previews) = {
         let s = &d.harness.state().session;
         (s.media.clone(), s.services.clone(), s.previews.clone())
     };
-    d.harness.state_mut().frames = std::sync::Arc::new(filmcraft_ui_egui::frames::FrameServer::new(pool, services, previews, 0));
+    // `FrameServer::new(.., 0)` still starts one worker on native, and a worker wakes the UI for
+    // every frame it finishes: by design, and not the polling this test is about. Its wakes go to
+    // a context of its own, so they cannot land in the passes checked below on a loaded machine.
+    let frames = std::sync::Arc::new(filmcraft_ui_egui::frames::FrameServer::new(pool, services, previews, 0));
+    frames.set_context(&egui::Context::default());
+    // a backlog the one worker takes seconds to render: the Color Grading clip at full resolution
+    let seq = d.harness.state().session.state.active_sequence.unwrap();
+    let rate = d.harness.state().session.active_sequence().unwrap().settings.frame_rate;
+    let project = d.harness.state().session.project.clone();
+    let first = rate.frame_at(filmcraft_time::Tick::from_seconds_f64(15.0));
+    for frame in first..first + 120 {
+        let key = FrameKey { target: Target::Sequence(seq), frame, size: 1000, revision: 9001, draft: false };
+        frames.request(key, rate.tick_of(frame), 1.0, &project, 5);
+    }
+    d.harness.state_mut().frames = frames;
     d.exec("playhead.set", json!({"frame": 7}));
     d.frames(3);
     assert!(d.harness.state().frames.queue_len() > 0, "frames are queued");
     // with nothing else going on the UI goes idle (no repaint asked for) instead of polling
+    let mut seen = Vec::new();
     let idle = (0..5).any(|_| {
         d.frames(1);
-        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1)
+        let delay = d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        seen.push((delay, d.harness.ctx.repaint_causes()));
+        delay > std::time::Duration::from_secs(1)
     });
-    assert!(idle, "the UI kept repainting while frames were queued");
+    assert!(idle, "the UI kept repainting while frames were queued: (repaint delay, causes) per pass {seen:?}");
 }
 
 /// #2438 review: when another project's media pool replaces the session's, the frame server is

@@ -224,7 +224,10 @@ fn apply_nested_settings(settings: &mut ExportSettings, params: &Value, cmd: &st
         settings.adaptive_bitrate = None;
     }
     // serde ignores unknown keys; detect misspelled or misplaced settings before returning.
-    let known = serde_json::to_value(&*settings).map_err(|error| EngineError::Other(error.to_string()))?;
+    let mut known = serde_json::to_value(&*settings).map_err(|error| EngineError::Other(error.to_string()))?;
+    // The internal opt-in is omitted from ordinary serialized settings. Its
+    // explicitly false spelling is still a typed, known field.
+    known["poemaExactPresentation"] = json!(settings.poema_exact_presentation);
     if let Some(path) = unknown_key(&known, patch, "") {
         return Err(bad(cmd, format!("settings: unknown key `{path}` (see export.presets.get for the settings' keys)")));
     }

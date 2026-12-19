@@ -5,7 +5,7 @@ use crate::{Result, Session};
 use filmcraft_project::{ClipId, ClipIdentity, ItemKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, hash_map::RandomState};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::RandomState};
 use std::hash::BuildHasher;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -31,6 +31,8 @@ struct JournalState {
     ordinal: u64,
     next_subscriber: u64,
     subscribers: Vec<(u64, SyncSender<Value>)>,
+    finish: VecDeque<crate::poema_finish_records::Receipt>,
+    finish_floor: u64,
 }
 /// Bounded push fanout, fed only after a successful outer command commits.
 #[derive(Clone, Default)]
@@ -59,14 +61,58 @@ impl CommandJournal {
         Ok((state.ordinal, rx, JournalCancellation { state: Arc::downgrade(&self.0), id }))
     }
 
-    pub(crate) fn publish(&self, command: &str, revision: u64, sequence: Option<u64>) {
+    pub(crate) fn cursor(&self) -> u64 {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ordinal
+    }
+    pub(crate) fn finish_list(&self, after: u64, project: &str) -> Result<Value> {
+        let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if after < state.finish_floor {
+            return Err(bad("poema.finishJournal", "Earlier native gesture facts expired. Capture cannot reconstruct them exactly."));
+        }
+        Ok(
+            json!({"protocol":1,"cursor":state.ordinal.to_string(),"floor":state.finish_floor.to_string(),"receipts":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project&&r.kind!="publication").map(|r|r.descriptor()).collect::<Vec<_>>(),"publications":state.finish.iter().filter(|r|r.ordinal>after&&r.project_id==project&&r.kind=="publication").map(|r|r.descriptor()).collect::<Vec<_>>()}),
+        )
+    }
+    pub(crate) fn finish_receipt(&self, ordinal: u64) -> Result<crate::poema_finish_records::Receipt> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish
+            .iter()
+            .find(|r| r.ordinal == ordinal)
+            .cloned()
+            .ok_or_else(|| bad("poema.finishGesture", "That native gesture is no longer retained."))
+    }
+    pub(crate) fn publish(
+        &self,
+        command: &str,
+        revision: u64,
+        sequence: Option<u64>,
+        receipt: Option<crate::poema_finish_records::Receipt>,
+        capture_error: Option<String>,
+    ) {
         let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(next) = state.ordinal.checked_add(1) else {
             state.subscribers.clear();
             return;
         };
         state.ordinal = next;
-        let event = json!({"event":"command","ordinal":next,"command":command,"revision":revision,"sequence":sequence});
+        let mut event = json!({"event":"command","ordinal":next,"command":command,"revision":revision,"sequence":sequence});
+        if let Some(mut receipt) = receipt {
+            receipt.ordinal = next;
+            receipt.id = format!("{}:{next}", receipt.id);
+            let field = if receipt.kind == "publication" { "finishPublication" } else { "finishGesture" };
+            event[field] = receipt.descriptor();
+            state.finish.push_back(receipt);
+            if state.finish.len() > 256
+                && let Some(dropped) = state.finish.pop_front()
+            {
+                state.finish_floor = dropped.ordinal;
+            }
+        }
+        if let Some(error) = capture_error {
+            event["finishCaptureError"] = json!(error);
+        }
         // A slow subscriber loses the connection, never silently loses individual events.
         state.subscribers.retain(|(_, tx)| tx.try_send(event.clone()).is_ok());
     }
@@ -74,6 +120,7 @@ impl CommandJournal {
 
 pub(crate) struct BridgeState {
     pub(crate) staging: bool,
+    pub(crate) component_audio_anchors: BTreeMap<ClipId, filmcraft_time::Tick>,
     pub(crate) owner: String,
     pub(crate) previews: crate::agent_preview::PreviewState,
     serial: u64,
@@ -86,6 +133,7 @@ impl Default for BridgeState {
     fn default() -> Self {
         Self {
             staging: false,
+            component_audio_anchors: BTreeMap::new(),
             owner: fresh_owner(),
             previews: Default::default(),
             serial: 0,
@@ -171,11 +219,17 @@ fn allowed(id: &str) -> bool {
             | "timeline.razor"
             | "timeline.place"
             | "sequence.addTracks"
+            | "sequence.deleteTrack"
             | "edit.clear"
             | "poema.setCarrier"
             | "poema.setSequenceMetadata"
             | "poema.createSequence"
             | "poema.setSequenceRecord"
+            | "poema.fileSequence"
+            | "poema.setWalkState"
+            | "poema.clearHeld"
+            | "poema.recordInterchangeImport"
+            | "poema.setAudioSyncState"
             | "poema.deleteSequence"
             | "poema.setImportedSourceRange"
             | "poema.configureClip"
@@ -185,13 +239,23 @@ fn allowed(id: &str) -> bool {
             | "poema.isolateScratch"
             | "poema.exciseRange"
             | "poema.importChapterMarkers"
+            | "poema.publishChapterMarkers"
             | "poema.importCaptions"
             | "poema.replaceCaptions"
             | "poema.editChapterMarker"
             | "poema.insertAudioTake"
+            | "poema.calibrateAudioTake"
             | "poema.insertComponents"
+            | "poema.trimComponents"
+            | "poema.trimProgramme"
+            | "poema.removePicture"
+            | "poema.moveProgramme"
             | "poema.setSyncOffset"
+            | "poema.bindCameraProgram"
+            | "poema.materializeCameraProgram"
+            | "poema.offsetCameraProgram"
             | "poema.reframePicture"
+            | "poema.initializePictureLayout"
             | "poema.setPictureFrame"
             | "poema.setFilmFormat"
             | "poema.beatOverlays"
@@ -260,18 +324,27 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     commit_prepared(s, p, &label, staged.project, staged.state, results)
 }
 pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, String)> {
-    stage_inner(s, p, None)
+    stage_inner(s, p, None, 256)
 }
 pub(crate) fn stage_sequence(s: &Session, p: &Value, sequence: filmcraft_project::ItemId) -> Result<(Session, Vec<Value>, String)> {
     if s.project.sequence(sequence).is_none() {
         return Err(bad("agent.previewSequence", "scope must be an existing sequence in this project"));
     }
-    stage_inner(s, p, Some(sequence))
+    stage_inner(s, p, Some(sequence), 256)
 }
-fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>) -> Result<(Session, Vec<Value>, String)> {
+/// One scope of a prepared publication (`agent.previewProject`): the same audited
+/// operations as `agent.apply`, bounded by the publication's own operation bound
+/// instead of the 256 of a single batch.
+pub(crate) fn stage_publication_scope(s: &Session, p: &Value, sequence: filmcraft_project::ItemId, max: usize) -> Result<(Session, Vec<Value>, String)> {
+    if s.project.sequence(sequence).is_none() {
+        return Err(bad("agent.previewProject", "scope must be an existing sequence in this project"));
+    }
+    stage_inner(s, p, Some(sequence), max)
+}
+fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>, max: usize) -> Result<(Session, Vec<Value>, String)> {
     let ops: Vec<Operation> = serde_json::from_value(p["operations"].clone()).map_err(|e| bad("agent.apply", e.to_string()))?;
-    if ops.is_empty() || ops.len() > 256 || ops.iter().any(|o| !allowed(&o.command)) {
-        return Err(bad("agent.apply", "batch needs 1..256 audited, in-memory edit operations"));
+    if ops.is_empty() || ops.len() > max || ops.iter().any(|o| !allowed(&o.command)) {
+        return Err(bad("agent.apply", format!("batch needs 1..{max} audited, in-memory edit operations")));
     }
     if ops.iter().any(|o| o.command == "timeline.move" && !audited_move(&o.params)) {
         return Err(bad("agent.apply", "guarded timeline.move needs 1..4096 unique explicit clip/track/time moves, linked:false, insert:false, copy:false"));
@@ -297,6 +370,11 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>)
         // borrow the live editor's targets in a different sequence.
         staged.state.active_sequence = Some(sequence);
         staged.state.selection.clear();
+    }
+    // One editor gesture parks sound at the address at which the gesture
+    // began, including a roll whose first trim has already rippled a host.
+    if let Some(q) = staged.state.active_sequence.and_then(|id| staged.project.sequence(id)) {
+        staged.agent_bridge.component_audio_anchors = q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|c| (c.id, c.start))).collect();
     }
     let mut results = Vec::new();
     for op in ops {
@@ -351,7 +429,7 @@ pub(crate) fn commit_archived(
     state: crate::EditorState,
     results: Vec<Value>,
 ) -> Result<Value> {
-    s.edit(label, |p, st| {
+    s.edit_snapshot(label, |p, st| {
         *p = (*project).clone();
         *st = state;
         Ok(())
@@ -434,11 +512,22 @@ fn carrier(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let identity: ClipIdentity = serde_json::from_value(value).map_err(|e| bad("poema.setCarrier", e.to_string()))?;
+    let mut identity: ClipIdentity = serde_json::from_value(value).map_err(|e| bad("poema.setCarrier", e.to_string()))?;
     identity.validate().map_err(|e| bad("poema.setCarrier", e))?;
     s.edit_sequence("Stamp Poema provenance", |q, _, _| {
+        let managed = q.program_extent == Some(filmcraft_project::ProgramExtentPolicy::Poema);
         let track = q.find_item(clip).map(|(track, _)| track).ok_or_else(|| bad("poema.setCarrier", "unknown clip"))?;
         let item = q.track_mut(track).and_then(|t| t.items.iter_mut().find(|c| c.id == clip)).ok_or_else(|| bad("poema.setCarrier", "unknown clip"))?;
+        // Human Poema gestures also stamp carriers through the guarded batch.
+        // Treat that human pin exactly like a desktop gesture, preserving the
+        // existing role rather than accidentally shortening the programme.
+        if managed
+            && identity.protection.as_deref() == Some("human")
+            && let Some(previous) = item.identity.as_ref().and_then(|id| id.protection.as_ref()).filter(|value| value.as_str() != "human")
+        {
+            identity.protection = Some(previous.clone());
+            identity.protect_human();
+        }
         item.identity = Some(Box::new(identity));
         Ok(())
     })?;
@@ -490,13 +579,23 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         spec("poema.configureClip", "Configure delivered clip", configure, true),
         spec("poema.setSyncOffset", "Set linked sound sync offset", crate::poema_components::sync_offset, true),
+        spec("poema.bindCameraProgram", "Bind camera-program components", crate::poema_camera_program::bind, true),
+        spec("poema.materializeCameraProgram", "Materialize camera-program sound", crate::poema_camera_program::materialize, true),
+        spec("poema.offsetCameraProgram", "Set camera scratch offset", crate::poema_camera_program::offset, true),
         spec("poema.exciseRange", "Excise programme range", crate::poema_ranges::excise, true),
         spec("poema.isolateScratch", "Isolate camera scratch", crate::poema_scratch::isolate, true),
         spec("poema.importChapterMarkers", "Import chapter markers", crate::poema_chapters::import, true),
+        spec("poema.publishChapterMarkers", "Publish chapter markers", crate::poema_chapters::publish, true),
         spec("poema.editChapterMarker", "Edit chapter marker", crate::poema_chapters::edit, true),
         spec("poema.insertAudioTake", "Restore recorder take", crate::poema_audio_take::insert, true),
+        spec("poema.calibrateAudioTake", "Calibrate recorder take", crate::poema_audio_take::calibrate, true),
         spec("poema.insertComponents", "Insert picture/audio components", crate::poema_components::insert, true),
+        spec("poema.trimComponents", "Trim Edit", crate::poema_linked_trim::apply, true),
+        spec("poema.trimProgramme", "Trim picture", crate::poema_linked_trim::programme, true),
+        spec("poema.removePicture", "Remove picture", crate::poema_remove::remove, true),
+        spec("poema.moveProgramme", "Move picture with derived captions", crate::commands::move_programme, true),
         spec("poema.reframePicture", "Reframe picture", crate::poema_framing::reframe, true),
+        spec("poema.initializePictureLayout", "Initialize picture layout", crate::poema_framing::initialize, true),
         spec("poema.setPictureFrame", "Set sequence picture frame", crate::poema_framing::frame, true),
         spec("poema.setFilmFormat", "Set film format", crate::poema_film_format::set, true),
         spec("poema.beatOverlays", "Conform beat overlay edges", crate::poema_beat_overlays::apply, true),
@@ -526,9 +625,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("poema.releaseCheckpoint", "Release the original checkpoint freeze", crate::project_owner::release_checkpoint, false),
         spec("agent.snapshot", "Read guarded native sequence", snapshot, false),
         spec("agent.document", "Read lossless native project", crate::native_document::read, false),
+        spec("poema.finishJournal", "Read retained native gesture facts", crate::poema_finish_records::list, false),
+        spec("poema.finishGesture", "Read frozen native gesture state", crate::poema_finish_records::document, false),
+        spec("poema.finishProposal", "Read native proposal basis", crate::poema_finish_records::proposal, false),
         spec("agent.apply", "Apply guarded Poema batch", apply, true),
         spec("agent.preview", "Preview isolated Poema batch", crate::agent_preview::preview, false),
         spec("agent.previewDraft", "Extend private Poema sequence draft", crate::agent_preview::preview_draft, false),
+        spec("agent.previewVersionDraft", "Prepare private Poema history restore", crate::agent_preview::preview_version_draft, false),
         CommandSpec {
             params: r#"{"token":str,"sequence":id,"operations":[{"command":str,"params":object}],"label":str?}"#,
             ..spec("agent.previewSequence", "Preview scoped Poema sequence batch", crate::agent_preview::preview_sequence, false)
@@ -539,18 +642,25 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         },
         spec("agent.holdPreview", "Hold checked native proposal", crate::agent_preview::hold, true),
         spec("agent.holdCurrent", "Hold published native finish", crate::poema_versions::hold_current, true),
+        spec("agent.previewImportedVersion", "Prepare imported historical version selection", crate::agent_preview::preview_imported_version, false),
+        spec("agent.previewImportedVersionDraft", "Prepare private imported historical draft", crate::agent_preview::preview_imported_version_draft, false),
         spec("agent.checkoutVersion", "Checkout immutable native version", crate::poema_versions::checkout, true),
         spec("agent.restoreVersion", "Restore immutable native version", crate::poema_versions::restore, true),
         spec("agent.versionDocument", "Read immutable native version", crate::poema_versions::document, false),
         spec("poema.checkVersionIdentity", "Check archived native identity namespace", crate::poema_versions::check_identity, false),
         spec("agent.renderVersion", "Render immutable native version", crate::poema_versions::render, false),
         spec("agent.renderCurrent", "Render guarded current native cut", crate::poema_render::render, false),
+        CommandSpec {
+            params: r#"{"token":str,"sequence":id,"export":{"path":str,"wait":true,...}}"#,
+            ..spec("agent.renderSequence", "Render guarded named current native cut", crate::poema_render::render_sequence, false)
+        },
         spec("poema.importCaptions", "Import exact native caption items", crate::poema_captions::import, true),
         spec("poema.replaceCaptions", "Replace derived native caption items", crate::poema_captions::replace, true),
         spec("poema.versionInfo", "Read native editorial versions", crate::poema_versions::info, false),
         spec("poema.declareVersionFloor", "Reserve imported native version ids", crate::poema_versions::floor, true),
         spec("agent.approveHeld", "Approve native held proposal", crate::poema_versions::approve, true),
         spec("agent.discardHeld", "Discard native held proposal", crate::poema_versions::discard, true),
+        spec("poema.clearHeld", "Clear superseded Poema finish", crate::poema_versions::clear_held, true),
         spec("agent.commitPreview", "Commit checked Poema preview", crate::agent_preview::commit, true),
         spec("agent.discardPreview", "Discard Poema preview", crate::agent_preview::discard, false),
         spec("agent.undo", "Undo owned Poema batch", |s, p| history(s, p, false), true),
@@ -569,6 +679,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"props":boundedEditorialObject,"name":str?,"documentTitle":str?}; documentTitle is required exactly when the saved document declares a name"#,
             ..spec("poema.setSequenceRecord", "Set Poema sequence catalog metadata", crate::poema_sequences::record, true)
         },
+        spec("poema.setWalkState", "Set current Poema trip state", crate::poema_sequences::walk, true),
+        CommandSpec {
+            params: r#"{"sequence":id,"projectId":str,"sequenceId":str,"toBin":str}"#,
+            ..spec("poema.fileSequence", "File Poema sequence in a bin", crate::poema_versions::file_sequence, true)
+        },
+        spec("poema.recordInterchangeImport", "Record native interchange provenance", crate::poema_interchange::record, true),
+        spec("poema.setAudioSyncState", "Set current native audio audition state", crate::poema_audio_sync::set, true),
         CommandSpec {
             params: r#"{"name":str,"frame":{"width":u32,"height":u32,"rate":{"num":i64,"den":i64}}?,"from":sequenceId?,"activate":bool?}; exactly one of frame/from; current snapshot only"#,
             ..spec("poema.createSequence", "Create or copy Poema sequence", crate::poema_sequences::create, true)

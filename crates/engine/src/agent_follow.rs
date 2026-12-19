@@ -6,6 +6,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 const CMD: &str = "agent.previewProject";
+/// The most operations one prepared publication stages, across all its scopes.
+/// A whole multicam ceremony or toasts session is laid as one preview and one
+/// Undo. A mixed session measured about 6.75 operations per second of session
+/// (1,354 for 200 s, 3,240 for 480 s), so a 1,200 s ceremony needs about 8,100;
+/// this bound is twice that.
+pub(crate) const MAX_PREVIEW_OPERATIONS: usize = 16_384;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scope {
@@ -50,12 +56,19 @@ struct Request {
     /// follow-audit entry. Each address must also have a real edit scope.
     #[serde(default)]
     archive_scopes: Vec<u64>,
+    /// A parsed document's first public cut is populated v0, not an empty v0.
+    #[serde(default)]
+    import_seeds: Vec<u64>,
     /// Creation runs on the same private clone BEFORE the explicit scopes.
     /// Empty preflight previews may omit aliases, but no live prefix is sent.
     #[serde(default)]
     creations: Vec<Creation>,
     #[serde(default)]
     assembly_audits: Vec<AssemblyAudit>,
+    /// Undoable editor audition state, applied only in this explicit project
+    /// transaction, never as an escape from a sequence-scoped command batch.
+    #[serde(default)]
+    audio_sync: Option<Value>,
     /// Durable choice rows publish atomically with the sequence, outside cut Undo.
     #[serde(default)]
     fit_pick_appends: Vec<Append>,
@@ -72,11 +85,12 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.scopes.len() > 64
         || r.follow_appends.len() > 64
         || r.archive_scopes.len() > 64
+        || r.import_seeds.len() > 1
         || r.creations.len() > 1
         || r.assembly_audits.len() > 1
         || r.fit_pick_appends.len() > 1
         || r.media_imports.len() > 24
-        || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
+        || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > MAX_PREVIEW_OPERATIONS
         || r.scopes.is_empty()
             && r.follow_appends.is_empty()
             && r.creations.is_empty()
@@ -94,6 +108,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     staged.media = if r.media_imports.is_empty() { s.media.clone() } else { Arc::new(s.media.private_imports()) };
     staged.prefs = s.prefs.clone();
     let mut results = Vec::new();
+    let mut created_sequences = BTreeSet::new();
     let mut paths = BTreeSet::new();
     for path in r.media_imports {
         if path.is_empty()
@@ -112,6 +127,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     for creation in r.creations {
         let made = staged.execute("poema.createSequence", json!({"name":creation.name,"frame":creation.frame,"activate":creation.activate}))?;
         let id = made["sequence"].as_u64().ok_or_else(|| bad(CMD, "native creation returned no sequence"))?;
+        created_sequences.insert(id);
         if creation.metadata.is_some() != creation.record.is_some() {
             return Err(bad(CMD, "created sequence aliases and record must be initialized together"));
         }
@@ -139,9 +155,21 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         if !seen.insert(scope.sequence) || scope.operations.is_empty() {
             return Err(bad(CMD, "scopes must be unique existing sequences with nonempty audited operations"));
         }
-        let (next, rows, _) = agent_bridge::stage_sequence(&staged, &json!({"label":label,"operations":scope.operations}), ItemId(scope.sequence))?;
+        let (next, rows, _) = agent_bridge::stage_publication_scope(
+            &staged,
+            &json!({"label":label,"operations":scope.operations}),
+            ItemId(scope.sequence),
+            MAX_PREVIEW_OPERATIONS,
+        )?;
         staged = next;
         results.extend(rows);
+    }
+    if let Some(state) = r.audio_sync {
+        let sequence = state.get("sequence").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "audio audition needs its explicit edited sequence"))?;
+        if !seen.contains(&sequence) {
+            return Err(bad(CMD, "audio audition must belong to an explicit nonempty edit scope"));
+        }
+        results.push(staged.execute("poema.setAudioSyncState", state)?);
     }
     let mut archived = BTreeSet::new();
     for id in r.archive_scopes {
@@ -159,7 +187,26 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
     }
     let addressed: Vec<_> =
         r.follow_appends.iter().map(|append| ItemId(append.sequence)).chain(archived.into_iter().map(ItemId)).collect::<BTreeSet<_>>().into_iter().collect();
-    let mut history = (*poema_versions::captured_follows(&archive_basis, &staged.project, &addressed)?).clone();
+    let mut history = (*if created_sequences.is_empty() {
+        poema_versions::captured_follows(s, &staged.project, &addressed)?
+    } else {
+        poema_versions::captured_project(s, &archive_basis.project, &staged.project, &addressed)?
+    })
+    .clone();
+    for id in r.import_seeds {
+        if !created_sequences.contains(&id) || !seen.contains(&id) || addressed.contains(&ItemId(id)) {
+            return Err(bad(CMD, "import seeds must identify their own new, edited creation, outside follow/archive scopes"));
+        }
+        // captured() may already retain a new namespace when other versions
+        // exist. Remove only that exact newly-generated first entry, then let
+        // the seed validator check the original namespace and final graph.
+        let a = poema_versions::address(&staged.project, ItemId(id))?.ok_or_else(|| bad(CMD, "import seed identity missing"))?;
+        let key = SequenceHistory::key(&a.project, &a.alias).map_err(|e| bad(CMD, e))?;
+        if !s.sequence_history.versions.contains_key(&key) {
+            history.versions.remove(&key);
+        }
+        poema_versions::capture_import_seed(s, &staged.project, &mut history, ItemId(id))?;
+    }
     seen.clear();
     for append in r.follow_appends {
         if !seen.insert(append.sequence) || append.entries.is_empty() {
