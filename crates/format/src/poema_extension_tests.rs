@@ -731,3 +731,31 @@ fn unresolved_link_marks_require_v15_in_current_and_archived_state() {
         assert!(craft_fcproj_format::decode::<Value>(&bytes).is_err());
     }
 }
+
+#[test]
+fn film_defaults_roundtrip_with_audio_auditions_and_unresolved_timing() {
+    let (mut project, mut history) = film_format_fixture();
+    project.poema_film_format = Some(own_film_format(&project));
+    project.poema_audio_sync.insert("p_fixture".into(), audio_audition());
+    let id = project.sequences().next().unwrap().id;
+    project
+        .item_mut(id)
+        .unwrap()
+        .metadata
+        .insert(filmcraft_project::LINK_TIMING_AMBIGUITY_KEY.into(), serde_json::json!({"schema":1,"groups":["99"]}).to_string());
+    for version in history.versions.values_mut().flat_map(|versions| versions.values_mut()) {
+        Arc::make_mut(version).snapshot = Arc::new(project.clone());
+    }
+    for live in [project.clone(), film_format_fixture().0] {
+        let bytes = try_encode_with_history(&live, None, Some(&history), false).unwrap();
+        let restored = decode(&bytes).unwrap();
+        assert_eq!(restored.project, live);
+        assert_eq!(restored.history, history);
+        let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["poema_extension"]["version"], 16);
+        for version in [11, 12, 13, 14, 15, 17] {
+            wire["poema_extension"]["version"] = serde_json::json!(version);
+            assert!(decode(&serde_json::to_vec(&wire).unwrap()).is_err(), "mislabeled version {version}");
+        }
+    }
+}
