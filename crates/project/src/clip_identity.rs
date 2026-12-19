@@ -4,6 +4,10 @@ use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A human decision layered over a pre-existing protection/extent role.
+/// The role remains authoritative, notably `harness` for programme duration.
+pub const HUMAN_PROTECTION_KEY: &str = "poema.humanProtection.v1";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipIdentity {
@@ -59,6 +63,17 @@ pub struct HandoffSpan {
 }
 
 impl ClipIdentity {
+    pub fn protect_human(&mut self) {
+        match self.protection.as_deref() {
+            None | Some("human") => self.protection = Some("human".into()),
+            Some(_) => {
+                self.annotations.insert(HUMAN_PROTECTION_KEY.into(), "true".into());
+            }
+        }
+    }
+    pub fn human_protected(&self) -> bool {
+        self.protection.as_deref() == Some("human") || self.annotations.get(HUMAN_PROTECTION_KEY).is_some_and(|value| value == "true")
+    }
     pub fn offset_carrier(&mut self, delta: Tick) -> Result<(), String> {
         self.validate()?;
         if self.handoff_spans.is_empty() {
@@ -74,6 +89,9 @@ impl ClipIdentity {
         Ok(())
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.annotations.get(HUMAN_PROTECTION_KEY).is_some_and(|value| value != "true") {
+            return Err("unknown human protection mark".into());
+        }
         if self.id.is_empty()
             || self.id.len() > 160
             || self.handoff_spans.len() > 64
@@ -115,6 +133,31 @@ mod tests {
             }],
             handoff_offset: Tick::ZERO,
         }
+    }
+    #[test]
+    fn human_decisions_preserve_prior_roles_and_every_other_identity_field() {
+        for role in [None, Some("human"), Some("harness"), Some("rulebook")] {
+            let mut value = identity();
+            value.protection = role.map(str::to_owned);
+            let before = value.clone();
+            value.protect_human();
+            let mut expected = before.clone();
+            if matches!(role, Some("harness" | "rulebook")) {
+                expected.annotations.insert("poema.humanProtection.v1".into(), "true".into());
+            } else {
+                expected.protection = Some("human".into());
+            }
+            assert_eq!(value, expected);
+            assert!(value.human_protected());
+            value.validate().unwrap();
+            let serialized = serde_json::to_value(&value).unwrap();
+            assert_eq!(serde_json::from_value::<ClipIdentity>(serialized).unwrap(), expected);
+            value.protect_human();
+            assert_eq!(value, expected, "a repeated gesture keeps the original role");
+        }
+        let mut invalid = identity();
+        invalid.annotations.insert(HUMAN_PROTECTION_KEY.into(), "false".into());
+        assert_eq!(invalid.validate().unwrap_err(), "unknown human protection mark");
     }
     #[test]
     fn source_mapping_preserves_original_evidence_and_roundtrips_exact_signed_ticks() {

@@ -11,7 +11,7 @@
 
 mod clip_identity;
 mod component_links;
-pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, link_address, link_tick};
+pub use component_links::{COMPONENT_LINKS_KEY, ComponentLink, ComponentLinks, LINK_TIMING_AMBIGUITY_KEY, link_address, link_tick, link_timing_marks};
 mod framing;
 pub use framing::{FRAME_LAYOUT_KEY, FrameLayout, PicturePose, REFRAME_KEY, Reframe};
 mod audio_crossfades;
@@ -23,7 +23,7 @@ mod poema_audio_sync;
 mod poema_walk;
 pub use poema_walk::{validate_walk_state, validate_walk_text};
 mod sequence_history;
-pub use clip_identity::{ClipIdentity, HandoffSpan};
+pub use clip_identity::{ClipIdentity, HUMAN_PROTECTION_KEY, HandoffSpan};
 pub use poema_audio_sync::{AudioSyncCandidate, AudioSyncState, validate_audio_sync_state};
 pub use program_extent::ProgramExtentPolicy;
 pub use sequence_history::{AssemblyAudit, MAX_EDITORIAL_VERSION, MAX_HISTORY_KEYS, MAX_SEQUENCE_VERSIONS, SequenceHistory, SequenceVersion};

@@ -14,6 +14,8 @@ pub mod aaf_omf;
 pub mod agent_bridge;
 mod agent_follow;
 mod agent_preview;
+#[cfg(test)]
+mod agent_preview_bound_tests;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -46,6 +48,8 @@ pub mod panels;
 pub mod paste_media;
 pub mod perf;
 #[cfg(test)]
+mod poema_ambiguous_edit_tests;
+#[cfg(test)]
 mod poema_assembly_tests;
 mod poema_audio_crossfades;
 #[cfg(test)]
@@ -58,6 +62,8 @@ mod poema_beat_overlays;
 #[cfg(test)]
 mod poema_beat_overlays_tests;
 mod poema_camera_program;
+#[cfg(test)]
+mod poema_caption_carriage_tests;
 mod poema_captions;
 mod poema_channel_sum;
 mod poema_chapters;
@@ -68,22 +74,28 @@ mod poema_components;
 #[cfg(test)]
 mod poema_components_tests;
 mod poema_extent;
+mod poema_finish_records;
 mod poema_framing;
 #[cfg(test)]
 mod poema_framing_tests;
+mod poema_head_overwrite;
 #[cfg(test)]
 mod poema_hold_current_tests;
+#[cfg(test)]
+mod poema_human_gesture_tests;
 mod poema_human_trim;
 mod poema_interchange;
 mod poema_linked_trim;
 mod poema_metadata;
 mod poema_monitor;
+mod poema_picture_markers;
 mod poema_program_transitions;
 #[cfg(test)]
 mod poema_program_transitions_tests;
 mod poema_ranges;
 #[cfg(test)]
 mod poema_ranges_tests;
+mod poema_remove;
 mod poema_render;
 mod poema_replace;
 mod poema_retime;
@@ -656,6 +668,8 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
+    marker_lift: bool,
+    link_timing_intent: Option<poema_component_links::TimingIntent>,
     /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
     /// Automatically refresh growing files, [`media_watch`]).
     pub media_stamps: std::collections::HashMap<String, media_watch::Stamp>,
@@ -758,6 +772,8 @@ impl Session {
             browser: Default::default(),
             exec_depth: 0,
             command_origin: None,
+            marker_lift: false,
+            link_timing_intent: None,
             media_stamps: Default::default(),
             media_scan: None,
         }
@@ -964,9 +980,13 @@ impl Session {
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
+        let finish_opening = (outermost && spec.journal).then(|| crate::poema_finish_records::opening(self, id, &params)).flatten();
         if outermost {
             self.command_origin = Some(id.to_string());
         }
+        let lift = matches!(id, "edit.clear" | "sequence.lift") || (id == "poema.exciseRange" && params["ripple"] == false);
+        let outer_lift = std::mem::replace(&mut self.marker_lift, lift);
+        let timing_outer = self.link_timing_intent.replace(poema_component_links::command_timing(id, &params, self.state.linked_selection));
         self.exec_depth += 1;
         // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
         // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
@@ -976,6 +996,8 @@ impl Session {
             None => (spec.run)(self, &params),
         }))
         .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
+        self.marker_lift = outer_lift;
+        self.link_timing_intent = timing_outer;
         self.exec_depth -= 1;
         if outermost {
             self.command_origin = None;
@@ -1005,7 +1027,11 @@ impl Session {
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
         self.previews.live.publish_project(self.project.clone());
         if r.is_ok() && spec.journal && self.exec_depth == 0 && self.revision != before_revision {
-            self.command_journal.publish(id, self.revision, self.state.active_sequence.map(|id| id.0));
+            let (receipt, capture_error) = match finish_opening.map(|opening| opening.finish(self, id)).transpose() {
+                Ok(receipt) => (receipt.flatten(), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            self.command_journal.publish(id, self.revision, self.state.active_sequence.map(|id| id.0), receipt, capture_error);
         }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
@@ -1107,6 +1133,7 @@ impl Session {
     /// was opened with such a sequence already in it can still be edited (and repaired).
     fn refuse_self_nesting(&self, edited: &Project) -> Result<()> {
         poema_monitor::validate(edited)?;
+        poema_camera_program::validate_project(edited)?;
         filmcraft_project::ComponentLinks::validate_project(edited).map_err(EngineError::Other)?;
         filmcraft_project::FrameLayout::validate_project(edited).map_err(EngineError::Other)?;
         filmcraft_project::ProgramTransition::validate_project(edited).map_err(EngineError::Other)?;
@@ -1136,12 +1163,30 @@ impl Session {
         }
     }
 
+    fn timing_intent(&self) -> poema_component_links::TimingIntent {
+        self.link_timing_intent.unwrap_or(poema_component_links::TimingIntent { unlinked: !self.state.linked_selection, whole_delete: false, overwrite: false })
+    }
+
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_link_timing(label, true, f)
+    }
+
+    /// Publish an engine-checked preview or archived snapshot verbatim. Its
+    /// intent was registered while staging; live/target differences are not edits.
+    pub(crate) fn edit_snapshot<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_link_timing(label, false, f)
+    }
+
+    fn edit_with_link_timing<R>(&mut self, label: &str, reconcile_links: bool, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         project_owner::writable(self)?;
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
+        if reconcile_links {
+            crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
+            crate::poema_picture_markers::reconcile(&mut p, &self.project, self.marker_lift);
+        }
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let old = std::mem::replace(&mut self.project, Arc::new(p));
@@ -1170,6 +1215,8 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
+        crate::poema_component_links::reconcile_project(&mut p, &self.project, self.timing_intent())?;
+        crate::poema_picture_markers::reconcile(&mut p, &self.project, self.marker_lift);
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         self.project = Arc::new(p);
@@ -1275,8 +1322,26 @@ impl Session {
         merge: Option<&str>,
         f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
     ) -> Result<R> {
+        self.edit_sequence_checked(label, merge, false, |q, ctx, st| Ok((f(q, ctx, st)?, None)))
+    }
+
+    /// Clear/ripple-delete may remove canonical members. Reconcile that intent
+    /// inside their existing clone-and-check transaction, never in a second edit.
+    pub(crate) fn edit_sequence_deleting<R>(&mut self, label: &str, f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_sequence_checked(label, None, true, |q, ctx, st| Ok((f(q, ctx, st)?, None)))
+    }
+
+    pub(crate) fn edit_sequence_checked<R>(
+        &mut self,
+        label: &str,
+        merge: Option<&str>,
+        deleting: bool,
+        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<(R, Option<filmcraft_project::ComponentLinks>)>,
+    ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
         let human = !self.agent_bridge.staging;
+        let mut timing = self.timing_intent();
+        timing.whole_delete |= deleting;
         let media = self.media.clone();
         let body = move |p: &mut Project, st: &mut EditorState| {
             let project_snapshot = std::sync::Arc::new(p.clone());
@@ -1286,11 +1351,21 @@ impl Session {
             let starts = move |id: ItemId| media_start(&snap, id);
             let min = p.sequence(seq_id).map(|s| s.settings.frame_rate.frame_duration()).unwrap_or(Tick(1));
             let mut next = p.next_id;
-            let r = {
+            let (r, links) = {
                 let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
                 let mut ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
                 f(seq, &mut ctx, st)?
             };
+            if let Some(links) = links {
+                poema_components::save_links(p, seq_id, &links)?;
+            }
+            // Name an unresolved split before sequence validation or deletion
+            // cleanup can report a secondary canonical/identity error.
+            crate::poema_component_links::guard_unresolved(p, &previous_project, seq_id, &Default::default(), timing)?;
+            if deleting {
+                crate::poema_component_links::reconcile_deletion(p, &previous_project, seq_id)?;
+                crate::poema_captions::reconcile_deletion(p, &previous_project, seq_id)?;
+            }
             crate::poema_track_curve::reconcile_human(p, &previous_project, seq_id, human)?;
             crate::poema_replace::reconcile_human(p, &previous_project, seq_id, human)?;
             p.next_id = next;
@@ -1299,9 +1374,15 @@ impl Session {
             }
             Ok(r)
         };
-        match merge {
+        let outer = self.link_timing_intent.replace(timing);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match merge {
             Some(key) => self.edit_merged(label, key, body),
             None => self.edit(label, body),
+        }));
+        self.link_timing_intent = outer;
+        match result {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
         }
     }
 

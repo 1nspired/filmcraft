@@ -13,6 +13,13 @@ The existing audio-audition hostile future-version input advances v14 to v15;
 every refusal assertion stays unchanged. A separate codec test preserves
 current and archived-only camera bindings and rejects a v13 downgrade.
 
+Unresolved linked timing uses extension **v15** only when current or archived
+state contains `poema.linkTimingAmbiguous.v1`. That bounded sequence metadata
+retains unresolved group ids through movement and zero clamps; baseline and sync
+are not reconstructed. Only explicit re-link/sync registration removes a live
+mark. Ordinary files retain their prior format/version. Older readers refuse
+v15; upstream schema numbers and craft-libs are unchanged.
+
 The FilmCraft fork uses craft-fcproj-format unchanged at upstream's pinned revision and keeps its SCHEMA_VERSION and migrations. Fork-specific state never consumes upstream schema numbers.
 
 A plain project has the ordinary filmcraft.project format tag. A project carrying Poema state has the mandatory tag `filmcraft.project+poema (requires Poema extension support)` and a `poema_extension` section. Its schema_version still names the upstream schema. An unchanged upstream decoder rejects the format tag before reading Project; its error names the required Poema support. It cannot open and silently omit sound, carriers, leases or history.
@@ -494,3 +501,74 @@ An already-diverged base refuses. An archived or held import without a native
 sequence record still needs its bootstrap proof. This adds no persisted field,
 extension migration, renderer, dependency, UI or upstream schema change. The
 v13 floor, reserved v11 and Unix-only managed-file lease policy remain intact.
+
+### Saved camera receipt history
+
+The existing required version14 camera-program binding also retains saved
+scratch-offset receipts when their field presence, schema, counts and existing
+256-record/128KiB bounds are proved. No upstream schema or extension version is
+added. A receipt is historical evidence: its range, rate, target and census may
+describe an earlier cut. Importing one never executes its target or changes
+current synchronization, source clocks, clip identities or audibility.
+
+Opaque receipt ids and ordered repeated ids are preserved, as existing native
+offset commands allow. Absent versus empty history stays distinct. Invalid or
+unproved history refuses before publication. Current source/record conformance,
+rich-profile and residual-edit fences remain in force. This is separate from
+full historical-version import and does not qualify the UI202-held work.
+
+### Command-built retained historical agent drafts
+
+`agent.previewImportedVersionDraft` accepts only an original ticket, a scoped command-created preview, and the exact sequence/version address. It uses the same legacy-floor, immutable standing-checkpoint, namespace and outside-sequence guards as human historical import. The imported target and all amended graphs remain private. Cancellation/discard does not add an archive entry. Final publication requires the existing editor-grounded agent restore stamp; the immutable target and new agent head enter history together with one owned edit. Undo restores the previous current cut while retaining the append-only history. Stale editor/project/history basis, replacement JSON and replay refuse. This uses existing history encoding; no extension or upstream schema version changes.
+
+## Bound camera-program editing and receipt retention
+
+Every native clone-and-check edit validates camera bindings, including ordinary
+FilmCraft trims. An edit that strands virtual sound refuses before project,
+Undo or journal publication. Edit bound picture and sound together, or use the
+existing camera-audio materialization command before independent edits. Ordinary
+unbound sequences retain FilmCraft behavior.
+
+The current camera program keeps a recent receipt suffix within both 256 entries
+and 128 KiB of total serialized camera metadata. A new offset rotates the oldest
+receipts instead of permanently disabling later offsets or materialization.
+Undo and immutable essential-history snapshots retain their own prior receipt
+values; the current suffix is not a complete historical ledger. Fresh import
+still enforces its existing receipt bounds. No extension version changes.
+
+## Caption replacement ownership
+
+`poema.replaceCaptions` replaces the complete track set named by
+`poema.captionItems.v1`, which must still exist in the sequence. Other caption
+tracks are outside that command's ownership: their cues, style, language,
+settings and position in the track list remain unchanged. Naming an extra
+track, omitting an evidenced track, or targeting a missing track refuses the
+whole edit.
+
+Replacement preserves the existing style of each owned track and changes only
+its cues and editorial evidence. Fresh `poema.importCaptions` still requires
+empty default-style tracks for its own targets. Cue replacement remains one
+Undo step; a no-op does not add one. This changes neither the project format
+nor the extension version, and does not authorize Poema to export or regenerate
+a person's extra caption track.
+
+Optional cue evidence `fixes` is an ordered list of transcript-fix ids, bounded
+to 2,048 unique, nonempty ids of at most 160 bytes each and covered by the
+existing 256 KiB evidence limit. Attaching that evidence to an otherwise
+unchanged cue preserves its physical caption id. It grants no authority to
+withdraw a transcript correction; the host's person-action policy owns that.
+
+Sync-locked extra caption tracks follow the native caption insert/extract clock
+law through Poema picture ripples. Picture reorders carry cues contained in
+the moved shots while retaining their text, duration and ids. A cue crossing a
+moved cut needs to be split first; a locked caption track cannot be moved by
+that edit. Ordinary FilmCraft ripple trims and picture moves use the same
+caption clock law. Disabled sync lock retains the editor's independent clock.
+These commands do not make extra tracks part of Poema's caption evidence.
+
+`poema.moveProgramme` uses the ordinary checked move while deferring only the
+evidenced cue tracks during a private Poema geometry prefix. The host rebuilds
+those cues after the whole prefix, in the same guarded batch and Undo. Extra
+tracks continue to follow every move through the ordinary caption clock law.
+This avoids moving a generated sentence across a temporary cut before its
+replacement is planned. Ordinary FilmCraft moves retain full caption carriage.

@@ -6,6 +6,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 const CMD: &str = "agent.previewProject";
+/// The most operations one prepared publication stages, across all its scopes.
+/// A whole multicam ceremony or toasts session is laid as one preview and one
+/// Undo. A mixed session measured about 6.75 operations per second of session
+/// (1,354 for 200 s, 3,240 for 480 s), so a 1,200 s ceremony needs about 8,100;
+/// this bound is twice that.
+pub(crate) const MAX_PREVIEW_OPERATIONS: usize = 16_384;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scope {
@@ -84,7 +90,7 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         || r.assembly_audits.len() > 1
         || r.fit_pick_appends.len() > 1
         || r.media_imports.len() > 24
-        || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > 256
+        || r.scopes.iter().map(|q| q.operations.len()).sum::<usize>() > MAX_PREVIEW_OPERATIONS
         || r.scopes.is_empty()
             && r.follow_appends.is_empty()
             && r.creations.is_empty()
@@ -149,7 +155,12 @@ pub(crate) fn stage(s: &Session, p: &Value) -> Result<(Session, Vec<Value>, Stri
         if !seen.insert(scope.sequence) || scope.operations.is_empty() {
             return Err(bad(CMD, "scopes must be unique existing sequences with nonempty audited operations"));
         }
-        let (next, rows, _) = agent_bridge::stage_sequence(&staged, &json!({"label":label,"operations":scope.operations}), ItemId(scope.sequence))?;
+        let (next, rows, _) = agent_bridge::stage_publication_scope(
+            &staged,
+            &json!({"label":label,"operations":scope.operations}),
+            ItemId(scope.sequence),
+            MAX_PREVIEW_OPERATIONS,
+        )?;
         staged = next;
         results.extend(rows);
     }

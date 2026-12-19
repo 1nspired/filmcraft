@@ -196,12 +196,25 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
 }
 
+// Legacy delaySamples uses Math.round: an exact half goes to the later
+// sample, including for a negative source clock. Never round a frame duration
+// and accumulate it. Quantize each absolute edge once, in integer ticks.
+fn nearest_sample(time: Tick, sr: u32) -> i64 {
+    let unit = i128::from(TICKS_PER_SECOND);
+    ((i128::from(time.0) * i128::from(sr) + unit / 2).div_euclid(unit)) as i64
+}
+
+// A shared edit point has one record sample, regardless of speed, direction or ownership.
+pub(crate) fn record_sample(edge: Tick, sr: u32) -> i64 {
+    nearest_sample(edge, sr)
+}
+
 /// `timing` is the clip as stored: keyframed volume and pan are evaluated on its media time, not on
 /// `item`'s, whose `source_in` a transition's handles have shifted.
 fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window, sources: &dyn SourceProvider, out: &mut AudioBuffer, live: &ClipLive) {
     let Window { start, frames, sr } = win;
-    let item_s0 = item.start.to_units_floor(sr as i64);
-    let item_s1 = item.end().to_units_floor(sr as i64);
+    let item_s0 = record_sample(item.start, sr);
+    let item_s1 = record_sample(item.end(), sr);
     let a0 = start.max(item_s0);
     let a1 = (start + frames as i64).min(item_s1);
     if a1 <= a0 {
@@ -400,8 +413,8 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         return None;
     }
     let mut out = [vec![0.0f32; frames], vec![0.0f32; frames]];
-    let a0 = start.max(item.start.to_units_floor(sr as i64));
-    let a1 = (start + frames as i64).min(item.end().to_units_floor(sr as i64));
+    let a0 = start.max(record_sample(item.start, sr));
+    let a1 = (start + frames as i64).min(record_sample(item.end(), sr));
     if a1 > a0 {
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
@@ -455,18 +468,18 @@ fn read_speed(item: &TrackItem) -> f64 {
 /// the clip.
 fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
     let mut out = vec![vec![0.0f32; len]; w];
-    let item_s0 = item.start.to_units_floor(sr as i64);
+    let item_s0 = record_sample(item.start, sr);
     let item_s1 = if item.source_end_offset.0 < 0 {
         let span = (item.source_out() - item.source_in).0;
         let audible = Tick((span as f64 / item.speed.abs().max(1e-6)).ceil() as i64);
         // Source-out is exclusive in continuous source time. Keep every
         // output sample point before it, including the last fractional sample;
-        // the record window itself retains the existing floor clock.
+        // the record end still bounds the audible window.
         let end = (item.start + audible).min(item.end());
         let floor = end.to_units_floor(sr as i64);
-        (floor + i64::from(Tick::from_units(floor, sr as i64) < end)).min(item.end().to_units_floor(sr as i64))
+        (floor + i64::from(Tick::from_units(floor, sr as i64) < end)).min(record_sample(item.end(), sr))
     } else {
-        item.end().to_units_floor(sr as i64)
+        record_sample(item.end(), sr)
     };
     let a0 = x0.max(item_s0);
     let a1 = (x0 + len as i64).min(item_s1);
@@ -476,20 +489,19 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
     let n = (a1 - a0) as usize;
     let off = (a0 - x0) as usize;
     let speed = read_speed(item);
-    // Block starts follow the speed the span is read at, or consecutive blocks of a clip above the cap would leave gaps.
-    let at = Tick::from_units(a0, sr as i64);
-    let src_start_ticks = if speed == item.speed.abs() { item.source_time_at(at) } else { TrackItem { speed, ..item.clone() }.source_time_at(at) };
     let remixed = crate::remix::read(item, &|m0, len| src(m0, len), a0 - item_s0, n, sr);
     let buf = if remixed.is_some() {
         remixed
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
         // ClipIdentity lives in the mandatory Poema extension. Unmanaged clips
         // retain the upstream floor read, including an odd-frame NTSC slip;
-        // opting into fractional reads would filter their existing audio.
-        // A Poema clip can begin between PCM samples. Retain its actual native
-        // source phase instead of truncating it, and sample
-        // the affine source clock per point so a clamped first point cannot
-        // shift the rest of a block (or make request partitioning audible).
+        // opting into a different sample read would change their existing audio.
+        // Joe's 2026-12-10 Poema law: retain the exact native source/record
+        // clocks, but read the nearest whole source sample, never a blend.
+        // Resolve every point from its affine clock so source-tail clamping
+        // cannot shift the rest of a block or make partitioning audible.
+        let at = Tick::from_units(a0, sr as i64);
+        let src_start_ticks = item.source_time_at(at);
         let affine = item.source_in + (at - item.start);
         let first = affine.to_units_floor(sr as i64);
         if item.identity.is_none() || item.frame_hold.is_some() || (Tick::from_units(first, sr as i64) == affine && src_start_ticks == affine) {
@@ -500,16 +512,8 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
                 for (channel, ch) in raw.channels.iter().enumerate() {
                     for i in 0..n {
                         let source = item.source_time_at(Tick::from_units(a0 + i as i64, sr as i64));
-                        // Split the exact tick ratio before converting the
-                        // fraction, so aligned samples stay exactly aligned
-                        // regardless of request size or a long source offset.
-                        let scaled = i128::from(source.0) * i128::from(sr);
-                        let unit = i128::from(TICKS_PER_SECOND);
-                        let index = (scaled.div_euclid(unit) - i128::from(first)).max(0) as usize;
-                        let fraction = (scaled.rem_euclid(unit) as f64 / TICKS_PER_SECOND as f64) as f32;
-                        let a = ch.get(index).copied().unwrap_or(0.0);
-                        let bb = ch.get(index + 1).copied().unwrap_or(a);
-                        b.channels[channel][i] = a + (bb - a) * fraction;
+                        let index = nearest_sample(source, sr).saturating_sub(first).max(0) as usize;
+                        b.channels[channel][i] = ch.get(index).copied().unwrap_or(0.0);
                     }
                 }
                 b
@@ -519,16 +523,37 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
     } else {
-        // varispeed: read a longer span and resample linearly
-        let span = ((n as f64) * speed).ceil() as usize + 2;
-        let s0 = if item.reverse { src_start_ticks.to_units_floor(sr as i64) - span as i64 } else { src_start_ticks.to_units_floor(sr as i64) };
-        src(s0, span).map(|raw| {
+        // Map absolute output samples through the clip clock. Only the decoder
+        // window starts on an integer source sample. Its fraction belongs to
+        // the interpolator and must not reset at a packet or playback boundary.
+        let capped;
+        let clock = if speed == item.speed.abs() {
+            item
+        } else {
+            capped = TrackItem { speed, ..item.clone() };
+            &capped
+        };
+        let unit = i128::from(TICKS_PER_SECOND);
+        let phase = |sample| {
+            let t = Tick::from_units(sample, i64::from(sr)).max(clock.start);
+            let media = clock.source_time_at(t);
+            let mut p = i128::from(media.0) * i128::from(sr);
+            if clock.reverse {
+                // The reverse clock starts one tick before exclusive source-out.
+                // Address the preceding sample instead of the preceding tick.
+                p += i128::from(sr) - unit;
+            }
+            (p.div_euclid(unit) as i64, (p.rem_euclid(unit) as f64 / unit as f64) as f32)
+        };
+        let first = phase(a0).0;
+        let last = phase(a1 - 1).0;
+        let s0 = first.min(last);
+        src(s0, first.abs_diff(last) as usize + 2).map(|raw| {
             let mut b = AudioBuffer::silence(sr, raw.channel_count(), n);
-            for (c, ch) in raw.channels.iter().enumerate() {
-                for i in 0..n {
-                    let pos = if item.reverse { span as f64 - 1.0 - i as f64 * speed } else { i as f64 * speed };
-                    let i0 = pos.floor().max(0.0) as usize;
-                    let fr = (pos - i0 as f64) as f32;
+            for i in 0..n {
+                let (index, fr) = phase(a0 + i as i64);
+                let i0 = (index - s0) as usize;
+                for (c, ch) in raw.channels.iter().enumerate() {
                     let a = ch.get(i0).copied().unwrap_or(0.0);
                     let bb = ch.get(i0 + 1).copied().unwrap_or(a);
                     b.channels[c][i] = a + (bb - a) * fr;
@@ -665,6 +690,48 @@ mod tests {
         assert_eq!(ext.source_in, Tick::from_seconds_f64(550.0));
         // read at the capped speed, the extended item is at the original in point where the clip starts
         assert_eq!(TrackItem { speed: MAX_CLIP_SPEED, ..ext }.source_time_at(it.start), it.source_in);
+    }
+
+    #[test]
+    fn continuous_varispeed_is_bit_identical_across_blocks() {
+        use filmcraft_time::FrameRate;
+        let tone = |first: i64, len: usize| {
+            let ch: Vec<_> = (first..first + len as i64).map(|i| (i.rem_euclid(16) as f32 * 3.0 * std::f32::consts::PI / 8.0).sin()).collect();
+            Some(AudioBuffer { sample_rate: 48000, channels: vec![ch.clone(), ch] })
+        };
+        for rate in [FrameRate::FPS_24, FrameRate::FPS_23_976, FrameRate::FPS_29_97, FrameRate::FPS_59_94] {
+            for speed in [1.001, 0.999, 0.5, 2.0] {
+                for reverse in [false, true] {
+                    let mut it = item(speed);
+                    it.reverse = reverse;
+                    it.start = rate.tick_of(1);
+                    it.source_in = rate.tick_of(3);
+                    it.duration = rate.tick_of(48);
+                    let end = nearest_sample(it.end(), 48000);
+                    let whole = raw_channels(&it, &tone, 0, end as usize, 48000, 2);
+                    for block in [Some(512), Some(1601), None] {
+                        let mut first = 0;
+                        let mut packet = 0;
+                        while first < end {
+                            packet += 16;
+                            let last = block.map_or_else(|| rate.tick_of(packet).to_units_floor(48000), |size| first + size).min(end);
+                            let part = raw_channels(&it, &tone, first, (last - first) as usize, 48000, 2);
+                            for (channel, expected) in part.iter().zip(&whole) {
+                                if let Some(i) = channel.iter().zip(&expected[first as usize..]).position(|(a, b)| a.to_bits() != b.to_bits()) {
+                                    panic!(
+                                        "{rate:?} speed={speed} reverse={reverse} block={block:?} sample={} split={} whole={}",
+                                        first + i as i64,
+                                        channel[i],
+                                        expected[first as usize + i]
+                                    );
+                                }
+                            }
+                            first = last;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

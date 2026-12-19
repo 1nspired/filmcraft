@@ -327,6 +327,74 @@ pub fn insert_gap(tr: &mut CaptionTrack, at: Tick, dur: Tick, ctx: &mut EditCtx)
     shift_from(tr, at, dur);
 }
 
+/// Carry sync-locked captions through a ripple. `at` is the beginning of the
+/// inserted or removed stretch; `delta` is positive for insertion.
+pub fn ripple(seq: &mut Sequence, at: Tick, delta: Tick, ctx: &mut EditCtx) {
+    for track in seq.caption_tracks.iter_mut().filter(|t| t.sync_lock && !t.locked) {
+        ripple_track(track, at, delta, ctx);
+    }
+}
+
+/// The shared caption clock law, also used by project-specific edit commands.
+pub fn ripple_track(track: &mut CaptionTrack, at: Tick, delta: Tick, ctx: &mut EditCtx) {
+    if delta > Tick::ZERO {
+        insert_gap(track, at, delta, ctx);
+    } else if delta < Tick::ZERO {
+        extract_range(track, TimeRange::new(at, -delta));
+    }
+}
+
+pub(crate) struct ClipCarry(Vec<(TrackId, Caption, ClipId, Tick)>);
+impl ClipCarry {
+    pub(crate) fn plan(seq: &Sequence, moves: &[(ClipId, TrackId, Tick)]) -> Result<Self> {
+        let Some(spine) = seq.video_tracks.first() else { return Ok(Self(vec![])) };
+        let mut carried = vec![];
+        for track in seq.caption_tracks.iter().filter(|t| t.sync_lock) {
+            for cue in &track.captions {
+                let touching: Vec<_> = moves
+                    .iter()
+                    .filter_map(|(id, _, at)| spine.item(*id).map(|clip| (clip, *at)))
+                    .filter(|(clip, _)| cue.start < clip.end() && cue.end() > clip.start)
+                    .collect();
+                if touching.is_empty() {
+                    continue;
+                }
+                let Some((clip, at)) = touching.iter().find(|(clip, _)| cue.start >= clip.start && cue.end() <= clip.end()) else {
+                    return Err(EditError::Other(format!(
+                        "Caption track \"{}\" has a cue across a moved cut. Split that cue before moving the picture.",
+                        track.name
+                    )));
+                };
+                if track.locked && *at != clip.start {
+                    return Err(EditError::Other(format!("Caption track \"{}\" is locked. Unlock it before moving its picture.", track.name)));
+                }
+                if !track.locked {
+                    carried.push((track.id, cue.clone(), clip.id, clip.start));
+                }
+            }
+        }
+        Ok(Self(carried))
+    }
+    pub(crate) fn detach(&self, seq: &mut Sequence) {
+        for track in &mut seq.caption_tracks {
+            track.captions.retain(|c| !self.0.iter().any(|(t, cue, _, _)| *t == track.id && cue.id == c.id));
+        }
+    }
+    pub(crate) fn land(self, seq: &mut Sequence) -> Result<()> {
+        for (track, mut cue, clip, before) in self.0 {
+            let start = seq.find_item(clip).ok_or(EditError::NoItem(clip))?.1.start;
+            cue.start += start - before;
+            let target = seq.caption_track_mut(track).ok_or(EditError::NoTrack(track))?;
+            target.captions.push(cue);
+            target.sort();
+            if target.captions.iter().any(|c| c.start < Tick::ZERO) || target.captions.windows(2).any(|w| w[0].end() > w[1].start) {
+                return Err(EditError::Other(format!("Caption track \"{}\" would contain overlapping cues after this move.", target.name)));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Remove `range` from a caption track (captions inside go, captions across it are cut) and close
 /// the gap (extract).
 pub fn extract_range(tr: &mut CaptionTrack, range: TimeRange) {

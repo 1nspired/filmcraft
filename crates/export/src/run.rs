@@ -1,3 +1,4 @@
+use super::film_master::MasterPlan;
 use super::format::{ExportSettings, Format};
 use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
@@ -112,17 +113,36 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+    export_planned(project, seq, settings, None, sources, progress)
+}
+
+/// [`export`] with the film's master on the mix ([`crate::film_master`]).
+pub(crate) fn export_planned(
+    project: &Arc<Project>,
+    seq: ItemId,
+    settings: &ExportSettings,
+    master: Option<MasterPlan>,
+    sources: &dyn SourceProvider,
+    progress: &Progress,
+) -> Result<Report> {
     match capped_pool(settings.max_threads) {
-        Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
-        None => export_here(project, seq, settings, sources, progress),
+        Some(pool) => pool.install(|| export_here(project, seq, settings, master, sources, progress)),
+        None => export_here(project, seq, settings, master, sources, progress),
     }
 }
 
 /// [`export`] on the threads it is called from.
-fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+fn export_here(
+    project: &Arc<Project>,
+    seq: ItemId,
+    settings: &ExportSettings,
+    master: Option<MasterPlan>,
+    sources: &dyn SourceProvider,
+    progress: &Progress,
+) -> Result<Report> {
     settings.validate()?;
     if stepped(settings.format) {
-        let mut ex = Exporter::new(project.clone(), seq, settings, progress)?;
+        let mut ex = Exporter::new_mastered(project.clone(), seq, settings, master, progress)?;
         loop {
             match ex.step(sources, progress)? {
                 Step::Progress => {}
@@ -137,10 +157,13 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
     let (bytes, nframes) = match settings.format {
-        Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
-        Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
+        Format::Aac => aac_out::export(project, seq, settings, range, sources, progress, master)?,
+        Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress, master)?,
         Format::Wav | Format::Aiff | Format::Flac => {
             let mut a = audio_out::AudioOut::new(project.clone(), seq, settings, range)?;
+            if let Some(plan) = master {
+                a.set_master(plan);
+            }
             let (ch, sr, fmt) = (a.channels as u16, a.sr, settings.audio.sample_format());
             let frames = a.remaining();
             // the sizes are known up front: refuse an AIFF that cannot hold them before measuring
@@ -165,6 +188,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             }
             a.measure(settings, sources, &cancelled)?;
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
+            *progress.film_master.lock().unwrap_or_else(PoisonError::into_inner) = a.film_master;
             let mut out = Out::create(settings)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
             out.write_all(&head).map_err(io)?;

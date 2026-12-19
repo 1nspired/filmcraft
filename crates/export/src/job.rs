@@ -70,6 +70,7 @@ use filmcraft_time::{FrameRate, TimeRange};
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
+use crate::film_master::MasterPlan;
 use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::Pipeline;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
@@ -271,10 +272,16 @@ fn pick_encoder(
 impl Exporter {
     /// Set up an export (encoder, output size, colour signalling); sets `progress.total`.
     pub fn new(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
-        timed(Stage::Setup, || Self::set_up(project, seq, settings, progress))
+        Self::new_mastered(project, seq, settings, None, progress)
     }
 
-    fn set_up(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
+    /// [`Self::new`] with the film's master on the mix ([`crate::film_master`]). The master runs
+    /// in the first step, before any frame; [`Progress::film_master`] holds what it did.
+    pub fn new_mastered(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, master: Option<MasterPlan>, progress: &Progress) -> Result<Self> {
+        timed(Stage::Setup, || Self::set_up(project, seq, settings, master, progress))
+    }
+
+    fn set_up(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, master: Option<MasterPlan>, progress: &Progress) -> Result<Self> {
         if !stepped(settings.format) {
             return Err(ExportError::Unsupported(format!("{} is not a stepped export", settings.format.label())));
         }
@@ -316,7 +323,15 @@ impl Exporter {
             log::warn!("{w}");
         }
         let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
-        let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
+        let audio = if settings.has_audio() {
+            let mut a = AudioOut::new(project.clone(), seq, &settings, range)?;
+            if let Some(plan) = master {
+                a.set_master(plan);
+            }
+            Some(a)
+        } else {
+            None
+        };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
                 let found =
@@ -326,7 +341,7 @@ impl Exporter {
             (Some(a), AudioCodec::Flac) => Some(Box::new(crate::FlacAudio::new(a.sr, a.channels as u32, &settings)?)),
             _ => None,
         };
-        let measured = !settings.effects.loudness.enabled || audio.is_none();
+        let measured = audio.as_ref().is_none_or(|a| !a.needs_measure(&settings));
         Ok(Self {
             pipe,
             range,
@@ -525,15 +540,18 @@ impl Exporter {
         let _ = filmcraft_media::pending::take();
         if !self.measured {
             if !self.settings.part_of_batch {
-                progress.set_status("Measuring loudness");
+                progress.set_status(if self.audio.as_ref().is_some_and(AudioOut::is_mastered) { "Mastering the film's sound" } else { "Measuring loudness" });
             }
             let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
             let settings = &self.settings;
             timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
             if filmcraft_media::pending::take() {
+                // media was still loading: the master heard part of the mix, so it runs again
+                a.reset_master();
                 return Ok(Step::Pending);
             }
             *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
+            *progress.film_master.lock().unwrap_or_else(|e| e.into_inner()) = a.film_master;
             self.measured = true;
             if !self.settings.part_of_batch {
                 progress.set_status(format!("Exporting {} frames ({})", self.frames(), self.settings.format.label()));

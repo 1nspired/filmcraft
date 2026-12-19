@@ -94,6 +94,7 @@ struct LinkedTrim<'a> {
     lengths: &'a BTreeMap<ItemId, Tick>,
     video_sources: &'a BTreeSet<ItemId>,
     anchors: &'a BTreeMap<ClipId, Tick>,
+    unresolved: &'a BTreeMap<ClipId, Tick>,
 }
 fn trim_linked_audio(q: &mut Sequence, links: &mut ComponentLinks, ctx: &LinkedTrim<'_>) -> Result<BTreeSet<ClipId>> {
     let r = ctx.request;
@@ -146,14 +147,14 @@ fn trim_linked_audio(q: &mut Sequence, links: &mut ComponentLinks, ctx: &LinkedT
                 let d = record(i128::from(b.0) - i128::from(a.0), unit)?;
                 set_span(q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1, a, b, d)?;
                 group.offsets.insert(member.clone(), tick(six(keep_start - window_start - i128::from(sync.0)))?.0.to_string());
-            } else if head.abs() > EPS {
+            } else if head.abs() > EPS && !ctx.unresolved.contains_key(&audio) {
                 let next_sync = tick(six(i128::from(sync.0) - head))?;
                 group.sync_offsets.insert(member.clone(), next_sync.0.to_string());
                 group.offsets.insert(
                     member.clone(),
-                    tick(six(i128::from(ctx.anchors.get(&audio).copied().unwrap_or(bed.start).0) - i128::from(start.0) - i128::from(next_sync.0)))?
-                        .0
-                        .to_string(),
+                    // Sync keeps Legacy's six decimals; the compensating native
+                    // baseline keeps the exact parked address through carry.
+                    tick(i128::from(ctx.anchors.get(&audio).copied().unwrap_or(bed.start).0) - i128::from(start.0) - i128::from(next_sync.0))?.0.to_string(),
                 );
             }
         }
@@ -192,6 +193,12 @@ fn check_parked_overlap(q: &Sequence, links: &ComponentLinks, ctx: &LinkedTrim<'
     Ok(())
 }
 pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    apply_inner(s, p, true)
+}
+pub(crate) fn programme(s: &mut Session, p: &Value) -> Result<Value> {
+    apply_inner(s, p, false)
+}
+fn apply_inner(s: &mut Session, p: &Value, require_links: bool) -> Result<Value> {
     let r: Intent = serde_json::from_value(p.clone()).map_err(|e| bad(CMD, e.to_string()))?;
     let sin = read_tick(&r.source_in)?;
     let sout = read_tick(&r.source_out)?;
@@ -204,7 +211,8 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     crate::poema_components::neutral(original)?;
     let mut q = original.clone();
     let mut links = crate::poema_components::own_links(&s.project, sequence)?;
-    if links.groups.is_empty() {
+    let observed = crate::poema_component_links::observed_offsets(&s.project, sequence)?;
+    if require_links && links.groups.is_empty() {
         return Err(bad(CMD, "canonical linked context required"));
     }
     let target = ClipId(r.clip);
@@ -256,6 +264,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let mut start = old.start;
     let mut consumed = 0i128;
     let mut following = Vec::new();
+    let mut ripple_shift = Tick::ZERO;
     if is_spine {
         let t = q.track(spine).ok_or_else(|| bad(CMD, "spine missing"))?;
         let index = t.items.iter().position(|c| c.id == target).ok_or_else(|| bad(CMD, "spine target missing"))?;
@@ -273,6 +282,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         let held_tail = if r.hold_positions && tail > EPS && index + 1 < t.items.len() { tail } else { 0 };
         start = record(i128::from(old.start.0) - consumed_head + held_head, unit)?;
         let shift = i128::from(start.0) + i128::from(duration.0) - i128::from(old.start.0) - i128::from(old.duration.0) - consumed_tail + held_tail;
+        ripple_shift = record(shift, unit)?;
         following = t.items.iter().skip(index + 1).map(|c| (c.id, c.start)).collect();
         for (clip, before) in &following {
             let t = q.find_item(*clip).map(|(t, _)| t).ok_or_else(|| bad(CMD, "following picture missing"))?;
@@ -295,18 +305,20 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         lengths: &lengths,
         video_sources: &video_sources,
         anchors: &s.agent_bridge.component_audio_anchors,
+        unresolved: &observed,
     };
     let removed = if is_spine { trim_linked_audio(&mut q, &mut links, &context)? } else { BTreeSet::new() };
     if !is_spine
         && r.audio_only
         && requested_start.is_some()
+        && !observed.contains_key(&target)
         && let Some(group) = links.groups.iter_mut().find(|g| g.members.contains(&target.0.to_string()))
     {
         let host = group_host(&q, &group.members)?;
         let host_start = q.find_item(host).ok_or_else(|| bad(CMD, "linked picture missing"))?.1.start;
         let key = target.0.to_string();
         let sync = link_tick(group.sync_offsets.get(&key).ok_or_else(|| bad(CMD, "sync intent missing"))?).map_err(|e| bad(CMD, e))?;
-        group.offsets.insert(key, tick(six(i128::from(start.0) - i128::from(host_start.0) - i128::from(sync.0)))?.0.to_string());
+        group.offsets.insert(key, tick(i128::from(start.0) - i128::from(host_start.0) - i128::from(sync.0))?.0.to_string());
     }
     set_span(q.find_item_mut(target).ok_or_else(|| bad(CMD, "trim component missing"))?.1, sin, sout, duration)?;
     q.find_item_mut(target).ok_or_else(|| bad(CMD, "trim component missing"))?.1.start = start;
@@ -338,8 +350,8 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         let host_start = q.find_item(host).ok_or_else(|| bad(CMD, "linked picture missing"))?.1.start;
         for member in &group.members {
             let audio = id(member)?;
-            if audio == host {
-                continue;
+            if audio == host || r.unlinked && host == target && observed.contains_key(&audio) {
+                continue; // An explicit link-OFF choice parks this unresolved partner.
             }
             let track = q.find_item(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.0;
             if q.track(track).is_none_or(|t| t.locked) {
@@ -347,8 +359,11 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let offset = link_tick(group.offsets.get(member).ok_or_else(|| bad(CMD, "placement missing"))?).map_err(|e| bad(CMD, e))?;
             let sync = link_tick(group.sync_offsets.get(member).ok_or_else(|| bad(CMD, "sync missing"))?).map_err(|e| bad(CMD, e))?;
-            q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1.start =
-                record(i128::from(host_start.0) + i128::from(offset.0) + i128::from(sync.0), unit)?;
+            q.find_item_mut(audio).ok_or_else(|| bad(CMD, "linked sound missing"))?.1.start = if let Some(relative) = observed.get(&audio) {
+                host_start + *relative
+            } else {
+                record(i128::from(host_start.0) + i128::from(offset.0) + i128::from(sync.0), unit)?
+            };
         }
     }
     for track in q.all_tracks_mut() {
@@ -364,6 +379,19 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if is_spine {
         check_parked_overlap(&q, &links, &context)?;
     }
+    let mut next_id = s.project.next_id;
+    if is_spine {
+        let no_duration = |_: filmcraft_project::ItemId| None;
+        let zero_start = |_: filmcraft_project::ItemId| Tick::ZERO;
+        let rate = q.settings.frame_rate;
+        let mut ctx =
+            filmcraft_edit::EditCtx { next_id: &mut next_id, media_duration: &no_duration, media_start: &zero_start, min_duration: rate.frame_duration() };
+        let head_shift = rate.snap_nearest(tick(i128::from(start.0) - i128::from(old.start.0) - head)?);
+        crate::poema_captions::ripple_foreign(&s.project, sequence, &mut q, old.start, head_shift, &mut ctx)?;
+        let tail_shift = ripple_shift - head_shift;
+        let tail_at = old.end() + head_shift + tail_shift.min(Tick::ZERO);
+        crate::poema_captions::ripple_foreign(&s.project, sequence, &mut q, tail_at, tail_shift, &mut ctx)?;
+    }
     q.check().map_err(|e| bad(CMD, e))?;
     links.check(&q).map_err(|e| bad(CMD, e))?;
     let original_links = crate::poema_components::own_links(&s.project, sequence)?;
@@ -373,7 +401,10 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit("Trim Edit", move |p, _| {
         *p.sequence_mut(sequence).ok_or(EngineError::NoSequence)? = q;
-        crate::poema_components::save_links(p, sequence, &links)?;
+        p.next_id = next_id;
+        if !links.groups.is_empty() || p.item(sequence).is_some_and(|i| i.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY)) {
+            crate::poema_components::save_links(p, sequence, &links)?;
+        }
         Ok(response)
     })
 }

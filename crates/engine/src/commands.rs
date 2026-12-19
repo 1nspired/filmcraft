@@ -529,7 +529,23 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
 /// captions that stay, or sit on a locked track) or an entry is not a caption, nothing moves. Not
 /// with `copy`, and not with `insert`, which already carries the sync-locked caption tracks.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    move_with_captions(s, p, false)
+}
+pub(crate) fn move_programme(s: &mut Session, p: &Value) -> Result<Value> {
+    move_with_captions(s, p, true)
+}
+fn move_with_captions(s: &mut Session, p: &Value, regenerate: bool) -> Result<Value> {
     const CMD: &str = "timeline.move";
+    let derived = if regenerate {
+        let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+        let owned = crate::poema_captions::owned_tracks(&s.project, sequence)?;
+        if owned.is_empty() || bool_p(p, "copy").unwrap_or(false) || !caption_ids_p(p)?.is_empty() {
+            return Err(bad("poema.moveProgramme", "Picture moves with caption regeneration need owned cue tracks and no caption selection or copy."));
+        }
+        owned
+    } else {
+        Default::default()
+    };
     let rate = s.sequence_rate();
     let df = s.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let mut listed: Vec<(ClipId, TrackId, Tick, bool)> = Vec::new();
@@ -649,19 +665,50 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect())
     };
+    let human = !s.agent_bridge.staging;
+    let heads = if ins { None } else { crate::poema_head_overwrite::Heads::plan(s, follow)? };
     let copied = if copy {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
-        s.edit_sequence(label, |q, ctx, st| {
+        s.edit_sequence_checked(label, None, false, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
+            let links = if let Some(heads) = heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?
+            } else {
+                None
+            };
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
             st.selection = ids.clone();
             st.transition_selection.clear();
-            Ok(ids)
+            Ok((ids, links))
         })?
     } else {
-        s.edit_sequence(if ins { "Move (Insert)" } else { "Move" }, |q, ctx, _| {
+        s.edit_sequence_checked(if ins { "Move (Insert)" } else { "Move" }, None, false, |q, ctx, _| {
             let destinations = prepare(q, ctx)?;
+            let protection = crate::poema_human_trim::capture_gesture(q, &destinations.iter().map(|m| m.0).collect::<Vec<_>>(), human);
+            // Explicit caption selection is authoritative: unselected cues stay
+            // put, even across a cut. Without a caption selection, the shared
+            // picture carriage law moves sync-locked literal cues.
+            // Poema regenerates only its evidenced cues after the complete
+            // private geometry prefix; guest tracks still follow that law.
+            let deferred: Vec<_> = q
+                .caption_tracks
+                .iter_mut()
+                .filter(|t| derived.contains(&t.id) || !caption_ids.is_empty())
+                .map(|t| (t.id, std::mem::take(&mut t.captions)))
+                .collect();
+            let links = if let Some(heads) = heads {
+                let ranges =
+                    destinations.iter().filter_map(|(id, t, start)| q.find_item(*id).map(|(_, c)| (*t, *start, *start + c.duration))).collect::<Vec<_>>();
+                heads.apply(q, ctx, &ranges, &destinations.iter().map(|d| d.0).collect::<Vec<_>>())?
+            } else {
+                None
+            };
             edit::move_items(q, &destinations, ins, ctx)?;
+            for (id, cues) in deferred {
+                q.caption_track_mut(id).ok_or(edit::EditError::NoTrack(id))?.captions = cues;
+            }
             // all or nothing: captions that cannot go as far as the clips would drift off their dialogue.
             // The ids are checked (they exist, are not locked) even when the clips do not change time.
             if !caption_ids.is_empty() {
@@ -672,7 +719,8 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
                     Err(e) => return Err(e.into()),
                 }
             }
-            Ok(())
+            crate::poema_human_trim::protect_gesture(q, protection);
+            Ok(((), links))
         })?;
         Vec::new()
     };
@@ -841,6 +889,16 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
     pairs
 }
 
+/// Checked matching-cut selection, shared by the command, mouse preview and
+/// keyboard/trim monitor. Poema's split-cut rule is scoped to canonical links.
+pub(crate) fn checked_roll_pairs(s: &Session, left: ClipId, right: ClipId, follow: bool) -> Result<Vec<(ClipId, ClipId)>> {
+    let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    match crate::poema_component_links::roll_pairs(&s.project, seq, left, right, follow)? {
+        Some(pairs) => Ok(pairs),
+        None => Ok(linked_roll_pairs(s.active_sequence().ok_or(EngineError::NoSequence)?, left, right, follow)),
+    }
+}
+
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
 pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
@@ -980,7 +1038,7 @@ pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Resu
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    clamp_roll_linked(q, &linked_roll_pairs(q, left, right, s.state.linked_selection), delta, &mut ctx)
+    clamp_roll_linked(q, &checked_roll_pairs(s, left, right, s.state.linked_selection)?, delta, &mut ctx)
 }
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
@@ -1470,6 +1528,7 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
     let media = s.media.clone();
     let scaling = s.prefs.media.default_media_scaling.clone();
     let is_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. });
+    let heads = if insert { None } else { crate::poema_head_overwrite::Heads::plan(s, s.state.linked_selection)? };
     s.edit(label, |p, st| {
         let seq = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
         let rate = seq.settings.frame_rate;
@@ -1533,12 +1592,20 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: min };
         let span = placements.iter().map(|x| x.1.start).min().zip(placements.iter().map(|x| x.1.end()).max());
+        let links = if let Some(heads) = heads {
+            heads.apply(seq, &mut ctx, &placements.iter().map(|(t, c)| (*t, c.start, c.end())).collect::<Vec<_>>(), &[])?
+        } else {
+            None
+        };
         let ids = if insert { edit::insert(seq, placements, &mut ctx)? } else { edit::overwrite(seq, placements, &mut ctx)? };
         if insert
             && st.ripple_sequence_markers
             && let Some((a, b)) = span
         {
             crate::sequence_tools::ripple_markers(&mut seq.markers, a, b - a);
+        }
+        if let Some(links) = links {
+            crate::poema_components::save_links(p, seq_id, &links)?;
         }
         p.next_id = next;
         st.selection = ids.clone();
@@ -2173,7 +2240,7 @@ fn build() -> Vec<CommandSpec> {
             "Clear",
             ["Edit"],
             Some("Backspace"),
-            r#"{"clips":[id]?,"clip":id?} (explicit clips work without a selection)"#,
+            r#"{"clips":[id]?,"clip":id?,"linked":false?} (linked:false selects exact Poema canonical components; other projects keep their selection law)"#,
             has_any_selection,
             |s, p| {
                 let target = target_clips_p(s, p, "edit.clear")?;
@@ -2193,12 +2260,18 @@ fn build() -> Vec<CommandSpec> {
                     return crate::captions::delete(s, &caps, false);
                 }
                 // An Alt selection is already exact; explicit targets keep the command's linked behavior.
+                let canonical = s
+                    .state
+                    .active_sequence
+                    .and_then(|id| s.project.item(id))
+                    .is_some_and(|item| item.metadata.contains_key(filmcraft_project::COMPONENT_LINKS_KEY));
                 let sel = match target {
+                    Some(clips) if canonical && bool_p(p, "linked") == Some(false) => clips,
                     Some(clips) => with_links(s, &clips),
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
-                s.edit_sequence("Clear", |q, _, st| {
+                s.edit_sequence_deleting("Clear", |q, _, st| {
                     edit::delete_items(q, &sel);
                     st.selection.clear();
                     let live = deletable_captions(q, &caps);
@@ -2234,7 +2307,7 @@ fn build() -> Vec<CommandSpec> {
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
-                s.edit_sequence("Ripple Delete", |q, _, st| {
+                s.edit_sequence_deleting("Ripple Delete", |q, _, st| {
                     let spans = edit::ripple_delete_items(q, &sel)?;
                     if st.ripple_sequence_markers {
                         for r in spans.iter().rev() {
@@ -2740,19 +2813,33 @@ fn build() -> Vec<CommandSpec> {
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
+            let human = !s.agent_bridge.staging;
             let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor_items(q, &sel, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor_items(q, &sel, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor(q, &tg, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor(q, &tg, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             };
             Ok(json!({"cuts": n.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
+            let human = !s.agent_bridge.staging;
             let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
+                let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
                 let mut n = edit::razor(q, &[], t, ctx);
                 n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
+                crate::poema_human_trim::protect_gesture(q, protection);
                 Ok(n)
             })?;
             Ok(json!({"cuts": n.len()}))
@@ -3583,8 +3670,10 @@ fn build() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             // `followLinks: false` rolls only this pair; the default clamps linked cuts together.
             let follow = s.state.linked_selection && p.get("followLinks").and_then(Value::as_bool).unwrap_or(true);
+            let human = !s.agent_bridge.staging;
+            let pairs = checked_roll_pairs(s, l, r, follow)?;
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
-                let pairs = linked_roll_pairs(q, l, r, follow);
+                let protection = crate::poema_human_trim::capture_gesture(q, &pairs.iter().flat_map(|(l, r)| [*l, *r]).collect::<Vec<_>>(), human);
                 let linked = pairs.len() > 1;
                 let d = clamp_roll_linked(q, &pairs, d, ctx)?;
                 if d != Tick::ZERO {
@@ -3592,6 +3681,7 @@ fn build() -> Vec<CommandSpec> {
                         edit::roll(q, pl, pr, d, ctx)?;
                     }
                 }
+                crate::poema_human_trim::protect_gesture(q, protection);
                 Ok((d, pairs.len(), linked))
             })?;
             Ok(json!({"delta": x.0, "pairs": n, "linked": linked}))
@@ -3600,7 +3690,13 @@ fn build() -> Vec<CommandSpec> {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.slip", "need `clip`"))?;
             let d = slip_delta_p(s, p);
             let clips = with_links(s, &[c]);
-            s.edit_sequence("Slip", |q, ctx, _| slip_linked(q, ctx, &clips, d))?;
+            let human = !s.agent_bridge.staging;
+            s.edit_sequence("Slip", |q, ctx, _| {
+                let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
+                slip_linked(q, ctx, &clips, d)?;
+                crate::poema_human_trim::protect_gesture(q, protection);
+                Ok(())
+            })?;
             Ok(Value::Null)
         }),
         // What `timeline.slip` with the same params would do, without editing: the Slip Monitor
@@ -3618,13 +3714,17 @@ fn build() -> Vec<CommandSpec> {
                 .unwrap_or_default();
             let clips = with_links(s, &[c]);
             // clamp across all linked partners, then slide them by the common delta
+            let human = !s.agent_bridge.staging;
             s.edit_sequence("Slide", |q, ctx, _| {
                 let unlocked: Vec<ClipId> =
                     clips.iter().copied().filter(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect();
                 if unlocked.is_empty() {
                     return Err(edit::EditError::Locked.into());
                 }
-                Ok(edit::slide_items(q, &unlocked, d, ctx)?)
+                let protection = crate::poema_human_trim::capture_gesture(q, &unlocked, human);
+                let applied = edit::slide_items(q, &unlocked, d, ctx)?;
+                crate::poema_human_trim::protect_gesture(q, protection);
+                Ok(applied)
             })?;
             Ok(Value::Null)
         }),
@@ -3645,12 +3745,23 @@ fn build() -> Vec<CommandSpec> {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
+            let human = !s.agent_bridge.staging;
             let n = if let Some(c) = clip {
                 let clips = with_links(s, &[c]);
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor_items(q, &clips, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &clips, human);
+                    let n = edit::razor_items(q, &clips, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             } else {
                 let tracks: Vec<TrackId> = tr.into_iter().collect();
-                s.edit_sequence("Razor", |q, ctx, _| Ok(edit::razor(q, &tracks, t, ctx)))?
+                s.edit_sequence("Razor", |q, ctx, _| {
+                    let protection = crate::poema_human_trim::capture_gesture(q, &[], human);
+                    let n = edit::razor(q, &tracks, t, ctx);
+                    crate::poema_human_trim::protect_gesture(q, protection);
+                    Ok(n)
+                })?
             };
             Ok(json!({"cuts": n.len()}))
         }),
@@ -5536,6 +5647,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     }
+    let link_conflicts = crate::poema_component_links::saved_position_conflicts(&loaded.project)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project_owned(s, loaded.project, Some(path.to_string()), true, lease.clone());
@@ -5553,7 +5665,11 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    let mut reply = json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing});
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
+    }
+    Ok(reply)
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
@@ -5568,6 +5684,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     crate::project_owner::platform(&loaded.project)?;
     let lease = c.meta.project_path.as_deref().map(|path| crate::project_owner::target(s, &loaded.project, path, false)).transpose()?.flatten();
+    let link_conflicts = crate::poema_component_links::saved_position_conflicts(&loaded.project)?;
     install_project_owned(s, loaded.project, c.meta.project_path.clone(), false, lease);
     s.sequence_history = std::sync::Arc::new(loaded.history);
     if let Some(seq) = s.state.active_sequence {
@@ -5592,7 +5709,11 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    let mut reply = json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision});
+    if !link_conflicts.is_empty() {
+        reply["linkTimingUnresolved"] = json!(link_conflicts);
+    }
+    Ok(reply)
 }
 
 /// Where auto-saves of the current project go.

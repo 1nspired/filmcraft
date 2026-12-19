@@ -23,7 +23,7 @@ fn samples(microseconds: i64, rate: u32) -> i64 {
 impl Envelope {
     pub(crate) fn for_item(item: &TrackItem, rate: u32) -> Self {
         if let Some(window) = item.effect("clip_audio_window").filter(|e| e.enabled).and_then(filmcraft_project::AudioWindow::from_effect) {
-            let initial = item.source_time_at(Tick::from_units(item.start.to_units_floor(i64::from(rate)), i64::from(rate))).seconds();
+            let initial = item.source_time_at(Tick::from_units(crate::audio::record_sample(item.start, rate), i64::from(rate))).seconds();
             let speed = item.speed.abs().clamp(1e-6, 100.0) * if item.reverse { -1.0 } else { 1.0 };
             return Self {
                 input: samples((window.input * 1e6).round() as i64, rate),

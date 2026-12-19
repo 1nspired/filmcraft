@@ -1,11 +1,16 @@
-//! Native human trim protection is part of the same checked sequence edit.
+//! Human geometry protection is part of the same checked sequence edit.
 //! Agent-staged commands retain their explicit author policy.
-use filmcraft_project::{ClipId, ProgramExtentPolicy, Sequence};
+use filmcraft_project::{ClipId, ProgramExtentPolicy, Sequence, TrackId, TrackItem};
 use filmcraft_time::Tick;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Basis {
     id: ClipId,
-    geometry: (Tick, Tick, Tick, Tick),
+    alias: String,
+    geometry: (TrackId, Tick, Tick, Tick, Tick),
+}
+fn basis(track: TrackId, clip: &TrackItem) -> Option<Basis> {
+    Some(Basis { id: clip.id, alias: clip.identity.as_ref()?.id.clone(), geometry: (track, clip.start, clip.duration, clip.source_in, clip.source_end_offset) })
 }
 
 pub(crate) fn capture(sequence: &Sequence, clips: &[ClipId], human: bool) -> Vec<Basis> {
@@ -15,21 +20,55 @@ pub(crate) fn capture(sequence: &Sequence, clips: &[ClipId], human: bool) -> Vec
     clips
         .iter()
         .filter_map(|id| {
-            let (_, clip) = sequence.find_item(*id)?;
-            clip.identity.as_ref()?;
-            Some(Basis { id: *id, geometry: (clip.start, clip.duration, clip.source_in, clip.source_end_offset) })
+            let (track, clip) = sequence.find_item(*id)?;
+            basis(track, clip)
         })
         .collect()
 }
 
 pub(crate) fn protect(sequence: &mut Sequence, before: Vec<Basis>) {
     for old in before {
-        if let Some((_, clip)) = sequence.find_item_mut(old.id) {
-            let after = (clip.start, clip.duration, clip.source_in, clip.source_end_offset);
+        if let Some((track, clip)) = sequence.find_item_mut(old.id) {
+            let after = (track, clip.start, clip.duration, clip.source_in, clip.source_end_offset);
             if after != old.geometry
                 && let Some(identity) = clip.identity.as_mut()
             {
-                identity.protection = Some("human".into());
+                identity.protect_human();
+            }
+        }
+    }
+}
+
+pub(crate) struct Gesture {
+    direct: BTreeSet<ClipId>,
+    before: BTreeMap<ClipId, Basis>,
+    aliases: BTreeSet<String>,
+}
+
+/// Capture once before the verb. Adjacent edges and overwrite/insert pieces
+/// are direct source edits too; only start-only ripple followers are excluded.
+pub(crate) fn capture_gesture(sequence: &Sequence, direct: &[ClipId], human: bool) -> Option<Gesture> {
+    if !human || sequence.program_extent != Some(ProgramExtentPolicy::Poema) {
+        return None;
+    }
+    let before: BTreeMap<_, _> = sequence.all_tracks().flat_map(|t| t.items.iter().filter_map(move |c| basis(t.id, c).map(|b| (c.id, b)))).collect();
+    let aliases = before.values().map(|b| b.alias.clone()).collect();
+    Some(Gesture { direct: direct.iter().copied().collect(), before, aliases })
+}
+
+pub(crate) fn protect_gesture(sequence: &mut Sequence, gesture: Option<Gesture>) {
+    let Some(gesture) = gesture else { return };
+    for track in sequence.all_tracks_mut() {
+        for clip in &mut track.items {
+            let changed = match gesture.before.get(&clip.id) {
+                Some(old) => {
+                    let source_changed = (clip.duration, clip.source_in, clip.source_end_offset) != (old.geometry.2, old.geometry.3, old.geometry.4);
+                    source_changed || (gesture.direct.contains(&clip.id) && (track.id, clip.start) != (old.geometry.0, old.geometry.1))
+                }
+                None => clip.identity.as_ref().and_then(|i| i.parent.as_ref()).is_some_and(|parent| gesture.aliases.contains(parent)),
+            };
+            if changed && let Some(identity) = clip.identity.as_mut() {
+                identity.protect_human();
             }
         }
     }
@@ -89,7 +128,12 @@ mod tests {
         let c = expected.sequence_mut(id).unwrap().find_item_mut(clip).unwrap().1;
         c.duration -= frame;
         if human {
-            c.identity.as_mut().unwrap().protection = Some("human".into());
+            let identity = c.identity.as_mut().unwrap();
+            if identity.protection.as_deref().is_some_and(|value| value != "human") {
+                identity.annotations.insert("poema.humanProtection.v1".into(), "true".into());
+            } else {
+                identity.protection = Some("human".into());
+            }
         }
         expected
     }
@@ -205,7 +249,7 @@ mod tests {
         }
     }
     #[test]
-    fn trimming_a_harness_as_human_updates_its_protection_and_native_program_in_same_undo() {
+    fn trimming_a_harness_as_human_keeps_its_role_and_marks_the_decision_in_same_undo() {
         let (mut session, id, _, _, audio, frame) = fixture();
         let mut project = (*session.project).clone();
         project.sequence_mut(id).unwrap().find_item_mut(audio).unwrap().1.identity.as_mut().unwrap().protection = Some("harness".into());
@@ -215,6 +259,11 @@ mod tests {
         assert!(before.sequence(id).unwrap().duration() > expected.sequence(id).unwrap().duration());
         trim(&mut session, audio);
         assert_eq!(*session.project, expected);
+        let q = session.project.sequence(id).unwrap();
+        let item = q.find_item(audio).unwrap().1;
+        assert_eq!(item.identity.as_ref().unwrap().protection.as_deref(), Some("harness"));
+        assert_eq!(item.identity.as_ref().unwrap().annotations["poema.humanProtection.v1"], "true");
+        assert_eq!(q.duration(), item.end(), "the programme follows the trimmed harness, not the shorter picture");
         session.execute("edit.undo", json!({})).unwrap();
         assert_eq!(*session.project, before);
     }

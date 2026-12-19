@@ -17,6 +17,7 @@ use std::io::Write;
 
 mod aac_out;
 mod audio_out;
+pub mod film_master;
 mod job;
 mod mix_store;
 mod mp3_out;
@@ -29,6 +30,7 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
+pub use film_master::{FilmMasterReport, MasterPlan, MasteredMix, export_film};
 pub use job::{Exporter, Step, stepped};
 pub use mxf_out::opatom_audio_paths;
 pub use pcm::{image_sequence_path, write_aiff, write_wav};
@@ -110,6 +112,8 @@ pub struct Progress {
     pub error: Mutex<Option<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
+    /// What the film master measured and did (when the film has one).
+    pub film_master: Mutex<Option<MasteredMix>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
 }
@@ -165,6 +169,8 @@ pub struct Report {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod film_master_tests;
 #[cfg(test)]
 mod settings_tests;
 

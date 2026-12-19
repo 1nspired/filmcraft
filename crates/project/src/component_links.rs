@@ -5,6 +5,7 @@ use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+pub const LINK_TIMING_AMBIGUITY_KEY: &str = "poema.linkTimingAmbiguous.v1";
 pub const COMPONENT_LINKS_KEY: &str = "poema.componentLinks.v1";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,10 +106,37 @@ impl ComponentLinks {
     }
     pub fn validate_project(project: &Project) -> Result<(), String> {
         for item in project.items.values() {
+            if item.metadata.contains_key(LINK_TIMING_AMBIGUITY_KEY) {
+                if project.sequence(item.id).is_none() {
+                    return Err("unresolved linked timing requires a sequence".into());
+                }
+                link_timing_marks(project, item.id)?;
+            }
             if item.metadata.contains_key(COMPONENT_LINKS_KEY) {
                 Self::read(project, item.id)?;
             }
         }
         Ok(())
     }
+}
+
+/// Explicitly unresolved native groups; geometry alone may cease to show a
+/// mismatch at a zero clamp. Only registration removes a surviving mark.
+pub fn link_timing_marks(project: &Project, sequence: ItemId) -> Result<BTreeSet<String>, String> {
+    let Some(raw) = project.item(sequence).and_then(|i| i.metadata.get(LINK_TIMING_AMBIGUITY_KEY)) else { return Ok(BTreeSet::new()) };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Marks {
+        schema: u32,
+        groups: Vec<String>,
+    }
+    if raw.len() > 8192 {
+        return Err("unresolved link timing exceeds its bound".into());
+    }
+    let marks: Marks = serde_json::from_str(raw).map_err(|e| format!("invalid unresolved link timing: {e}"))?;
+    let groups: BTreeSet<_> = marks.groups.iter().cloned().collect();
+    if marks.schema != 1 || groups.len() != marks.groups.len() || groups.len() > 256 || groups.iter().any(|g| link_address(g).is_err()) {
+        return Err("invalid unresolved link groups".into());
+    }
+    Ok(groups)
 }
