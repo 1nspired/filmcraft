@@ -74,6 +74,7 @@ mod poema_components;
 #[cfg(test)]
 mod poema_components_tests;
 mod poema_extent;
+mod poema_film_format;
 mod poema_finish_records;
 mod poema_framing;
 #[cfg(test)]
