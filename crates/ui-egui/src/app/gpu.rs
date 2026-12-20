@@ -1,6 +1,13 @@
 use super::{FilmcraftApp, FrameKey, GpuState, frames, gpu_compositor_unsupported, plan_side};
 
 impl FilmcraftApp {
+    // Called for device changes and when opening a project replaces the worker pool.
+    pub(super) fn sync_compositor_inputs(&self) {
+        let gpu = self.gpu.as_ref();
+        self.frames.set_raw_16bit(gpu.is_some_and(|g| g.compositor.uploads_raw_16bit()));
+        self.frames.set_metal_program(gpu.is_some_and(|g| g.render_state.adapter.get_info().backend == eframe::wgpu::Backend::Metal));
+    }
+
     /// Enable the GPU compositor on the eframe wgpu device.
     pub fn set_wgpu(&mut self, rs: eframe::egui_wgpu::RenderState) {
         if let Some(why) = gpu_compositor_unsupported(&rs.adapter) {
@@ -23,8 +30,8 @@ impl FilmcraftApp {
         match made {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
-                self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
                 self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture });
+                self.sync_compositor_inputs();
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
         }
@@ -33,12 +40,12 @@ impl FilmcraftApp {
     /// Drop the GPU compositor after a GPU error; the monitors composite on the CPU from then on.
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
-        self.frames.set_raw_16bit(false);
         if let Some(g) = self.gpu.take()
             && let Some(id) = g.texture
         {
             g.render_state.renderer.write().free_texture(&id);
         }
+        self.sync_compositor_inputs();
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
@@ -59,10 +66,7 @@ impl FilmcraftApp {
             return None;
         }
         let t0 = web_time::Instant::now();
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (view, size) = g.compositor.composite_prepared(&plan.plan, Some(&plan.prepared));
-            (view.clone(), size)
-        }));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.compositor.program_prepared(&plan.plan, &plan.prepared)));
         let Ok((view, size)) = ran else {
             self.disable_gpu("compositor panicked");
             return None;

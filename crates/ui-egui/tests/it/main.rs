@@ -41,6 +41,7 @@ mod mask_roundness_ui;
 mod masks_ui;
 mod media_ui;
 mod menus_ui;
+mod metal_program;
 mod meters_ui;
 mod mixer_ui;
 mod monitor_geometry;
