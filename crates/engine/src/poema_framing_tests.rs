@@ -351,3 +351,27 @@ fn initialized_layout_accepts_the_existing_frame_and_pose_commands_without_chang
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project, initialized);
 }
+
+#[test]
+fn guarded_fill_covers_only_the_new_picture_and_undo_restores_the_cut() {
+    let (mut s, q, clips, w, h) = fixture();
+    s.execute("poema.setPictureFrame", json!({"width":3848,"height":1776,"baseWidth":w,"baseHeight":h})).unwrap();
+    let before = s.project.clone();
+    let source = before.sequence(q).unwrap().find_item(clips[0]).unwrap().1.item;
+    let token = s.execute("agent.snapshot", json!({})).unwrap()["token"].clone();
+    let place = json!({"command":"timeline.place","params":{"item":source.0,"track":"V1","time":2*TICKS_PER_SECOND,"sourceIn":0,"duration":TICKS_PER_SECOND,"video":true,"audio":false}});
+    let (preview, _, _) = crate::agent_bridge::stage(&s, &json!({"operations":[place]})).unwrap();
+    let id = preview.project.sequence(q).unwrap().video_tracks[0].items[2].id;
+    for params in [json!({}), json!({"clips":[clips[0].0]}), json!({"clips":[id.0, clips[1].0]})] {
+        let operations = json!([place, {"command":"clip.fillFrame","params":params}]);
+        assert!(s.execute("agent.apply", json!({"token":token,"operations":operations})).is_err());
+        assert_eq!(s.project, before);
+    }
+    let operations = json!([place, {"command":"clip.fillFrame","params":{"clips":[id.0]}}]);
+    s.execute("agent.apply", json!({"token":token,"operations":operations})).unwrap();
+    let items = &s.project.sequence(q).unwrap().video_tracks[0].items;
+    assert_eq!(items[..2], before.sequence(q).unwrap().video_tracks[0].items);
+    assert_eq!(items[2].effect("motion").unwrap().params, items[0].effect("motion").unwrap().params);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}

@@ -273,6 +273,7 @@ fn allowed(id: &str) -> bool {
             | "timeline.setTrack"
             | "clip.link"
             | "clip.fitToFrame"
+            | "clip.fillFrame"
             | "clip.audioChannels"
             | "markers.add"
     )
@@ -378,6 +379,17 @@ fn stage_inner(s: &Session, p: &Value, scope: Option<filmcraft_project::ItemId>,
     }
     let mut results = Vec::new();
     for op in ops {
+        if op.command == "clip.fillFrame" {
+            // Cover an explicit new drop only. Never inherit the editor's selection
+            // or recenter an existing picture (including a hand-adjusted one).
+            let target = op.params["clips"].as_array().filter(|ids| ids.len() == 1).and_then(|ids| ids[0].as_u64());
+            let eligible = target.is_some_and(|id| {
+                id >= s.project.next_id && staged.active_sequence().is_some_and(|q| q.video_tracks.iter().any(|t| !t.locked && t.item(ClipId(id)).is_some()))
+            });
+            if !eligible || op.params.as_object().is_none_or(|fields| fields.len() != 1) {
+                return Err(bad("agent.apply", "guarded clip.fillFrame needs one explicitly addressed picture added on an unlocked track in this batch"));
+            }
+        }
         results.push(staged.execute(&op.command, op.params)?);
     }
     for item in staged.project.items.values() {
