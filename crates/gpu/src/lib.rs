@@ -43,6 +43,8 @@ pub mod export_renderer;
 pub mod fx;
 pub mod lut;
 pub mod mask;
+mod program;
+pub use program::prepare_metal_program;
 mod transition;
 pub use export_renderer::ExportRenderer;
 pub use lut::GpuLut;
@@ -68,6 +70,7 @@ struct Uploaded {
 }
 
 pub struct GpuCompositor {
+    program: Option<program::Program>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layer_pipeline: wgpu::RenderPipeline,
@@ -219,6 +222,7 @@ impl Prepared {
 /// fallback image of a [`FramePlan::Image`].
 #[derive(Clone, Debug, Default)]
 pub struct PreparedPlan {
+    program: Vec<Option<program::LinearSource>>,
     layers: Vec<Option<Prepared>>,
     image: Option<Prepared>,
     children: Vec<PreparedPlan>,
@@ -226,7 +230,9 @@ pub struct PreparedPlan {
 
 impl PreparedPlan {
     pub fn bytes(&self) -> usize {
-        self.layers.iter().flatten().chain(&self.image).map(Prepared::bytes).sum::<usize>() + self.children.iter().map(Self::bytes).sum::<usize>()
+        self.program.iter().flatten().map(program::LinearSource::bytes).sum::<usize>()
+            + self.layers.iter().flatten().chain(&self.image).map(Prepared::bytes).sum::<usize>()
+            + self.children.iter().map(Self::bytes).sum::<usize>()
     }
 }
 
@@ -521,6 +527,7 @@ impl GpuCompositor {
             })
             .flatten();
         Self {
+            program: None,
             device: device.clone(),
             queue: queue.clone(),
             layer_pipeline,

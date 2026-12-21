@@ -172,6 +172,7 @@ struct Shared {
     /// The GPU compositor uploads 16-bit planes as they are: plans leave them unconverted
     /// ([`filmcraft_gpu::prepare_with`]).
     raw16: AtomicBool,
+    metal_program: AtomicBool,
     /// Set (under the queue lock) when the [`FrameServer`] is dropped: the workers return.
     stop: AtomicBool,
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
@@ -639,6 +640,7 @@ impl FrameServer {
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
+            metal_program: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
         });
@@ -679,6 +681,11 @@ impl FrameServer {
     /// ([`filmcraft_gpu::GpuCompositor::uploads_raw_16bit`]).
     pub fn set_raw_16bit(&self, on: bool) {
         self.shared.raw16.store(on, Ordering::Relaxed);
+    }
+
+    /// Use full precision inputs for the Metal Program monitor.
+    pub fn set_metal_program(&self, on: bool) {
+        self.shared.metal_program.store(on, Ordering::Relaxed);
     }
 
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
@@ -1238,7 +1245,12 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         loading = filmcraft_media::pending::take();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
-                            let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
+                            let raw16 = sh.raw16.load(Ordering::Relaxed);
+                            let prepared = if sh.metal_program.load(Ordering::Relaxed) && !pv {
+                                filmcraft_gpu::prepare_metal_program(&plan, raw16)
+                            } else {
+                                filmcraft_gpu::prepare_with(&plan, raw16)
+                            };
                             sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
                         }
                         pv
